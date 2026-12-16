@@ -1,0 +1,6 @@
+# wasm-bindgen-rayon needs threads (atomics + bulk-memory), which requires
+# rebuilding std via `build-std` (see .cargo/config.toml). That is nightly-only.
+[toolchain]
+channel = "nightly"
+components = ["rust-src"]
+targets = ["wasm32-unknown-unknown"]

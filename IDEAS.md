@@ -1,0 +1,1 @@
+This game will be a map simulator game where each user will select a capital on the map and place its empire's capital there. It cna builds cities, expand and improve its empire's economy trough certain actions. 
