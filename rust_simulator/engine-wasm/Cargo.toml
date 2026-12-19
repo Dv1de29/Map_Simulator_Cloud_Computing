@@ -1,0 +1,19 @@
+[package]
+# Kept as `rust_simulator` so the generated package and the frontend imports don't change.
+name = "rust_simulator"
+description = "Browser bindings for Empire Simulation Map: JS API, pixel buffers, parallel rendering, map editor"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+engine_core = { path = "../engine-core" }
+
+# The bridge between Rust and JS
+wasm-bindgen = "0.2"
+
+# Parallel rendering: Rayon plus the adapter that runs it on Web Workers
+rayon = "1.7"
+wasm-bindgen-rayon = "1.0"

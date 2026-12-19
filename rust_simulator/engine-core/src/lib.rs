@@ -1,0 +1,30 @@
+//! Deterministic game rules for Empire Simulation Map.
+//!
+//! This crate has no browser or platform dependencies, so the same rules run in the browser
+//! (through `engine-wasm`), on the server, and in native tests. Rules for code in this crate:
+//! integer maths only, no iteration over hash maps, no threads, no logging.
+//! See RUST_IMPLEMENTATION.md at the repository root.
+
+pub mod map;
+pub mod pathfinding;
+pub mod resource;
+pub mod terrain;
+pub mod world;
+
+pub use map::Map;
+pub use pathfinding::distance_map;
+pub use resource::Resource;
+pub use terrain::Terrain;
+pub use world::{Empire, World};
+
+/// Default movement cost per terrain, indexed by `Terrain`.
+pub const INITIAL_COSTS: [u32; Terrain::COUNT] = [
+    9999, // 0: Unknown
+    25,   // 1: Water
+    10,   // 2: River
+    15,   // 3: Plain
+    80,   // 4: Mountain
+    60,   // 5: Desert
+    20,   // 6: Forest
+    100,  // 7: Ice
+];

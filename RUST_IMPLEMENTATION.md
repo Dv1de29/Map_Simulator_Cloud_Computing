@@ -1,0 +1,185 @@
+# Rust Engine Implementation Plan
+
+Status: **in progress**. This is the step-by-step plan for turning the single-player WASM simulator in [rust_simulator/](rust_simulator/) into the deterministic multiplayer engine described in [MULTYPLAYER.md](MULTYPLAYER.md). Each step leaves the project building and the frontend working.
+
+---
+
+## Goals
+
+1. **One rulebook.** The same Rust code resolves turns on the server and previews and replays them in the browser.
+2. **Deterministic.** The same state and orders always give the same result, on any machine and in any build.
+3. **Never crashes on player input.** Bad orders are rejected with a reason; they never panic.
+4. **Testable without a browser.** All game rules run under plain `cargo test`.
+
+---
+
+## Target layout
+
+```
+rust_simulator/                 Cargo workspace
+├── Cargo.toml                  [workspace] members
+├── rust-toolchain.toml         nightly (needed only by the threaded browser build)
+├── .cargo/config.toml          wasm32-only flags
+├── scripts/build-wasm.sh       builds the browser package into rust_simulator/pkg
+├── engine-core/                crate `engine_core`: pure game rules
+│   └── src/
+│       ├── lib.rs
+│       ├── terrain.rs          Terrain enum
+│       ├── resource.rs         Resource enum
+│       ├── map.rs              terrain + resources grid, parsing, export
+│       ├── cost.rs             CostTable, step_cost (the only cost formula)
+│       ├── pathfinding.rs      distance map, territory claiming, growth
+│       ├── world.rs            sandbox World (today's single-player model)
+│       ├── error.rs            EngineError
+│       ├── state.rs            GameState (step 4)
+│       ├── orders.rs           Order, validation (step 5)
+│       ├── turn.rs             apply_turn and phases (step 5)
+│       └── view.rs             View, Diff, hashes (step 6)
+├── engine-wasm/                crate `rust_simulator`: browser bindings
+│   └── src/lib.rs              JS API, pixel buffers, parallel rendering, editor brushes
+├── engine-node/                crate for the server build (step 7)
+└── pkg/                        generated browser package (consumed by the frontend)
+```
+
+**Rules for `engine-core`**
+- No `wasm-bindgen`, `web-sys`, `rayon` or logging.
+- Integer maths only. Floats are allowed only in rendering code in `engine-wasm`.
+- No iteration over `HashMap`/`HashSet`; use `Vec` or `BTreeMap`.
+- Public functions that take player input return `Result<_, EngineError>`.
+- The browser crate keeps the package name `rust_simulator`, so the frontend import paths don't change.
+
+---
+
+## Step 1: workspace split (no behaviour change) ✅ done
+
+> Verified: 15 native tests pass; the JS API is unchanged (only a doc comment added); the frontend builds; and running the old and new engines side by side on all 8 maps gives pixel-identical ownership, growth, distance-map and terrain output. No compiler warnings on native or wasm32.
+
+**Tasks**
+- Turn `rust_simulator/` into a Cargo workspace with `engine-core` and `engine-wasm`.
+- Move terrain, resources, map parsing/export, territory claiming, distance map and `auto_grow` into `engine-core` with identical logic. Remove `console_log!`.
+- `engine-wasm` wraps `engine_core::World` and keeps **exactly** the current JS API (`World.new`, `add_empire`, `auto_grow`, `djisktra_dist_point`, render functions, buffer pointers, brushes, exports). Pixel buffers, rayon rendering and brushes live here.
+- `.cargo/config.toml`: thread flags and `build-std` apply to the wasm32 browser build only.
+- Add `scripts/build-wasm.sh` and an `npm run wasm` script in the frontend.
+- Clean warnings (deprecated `u32::MAX`, unused deps/imports, naming).
+
+**Done when**
+- `cargo test -p engine-core` passes natively.
+- The generated `pkg/rust_simulator.d.ts` exposes the same API as before the split.
+- The frontend builds (`npm run build`) without changes to its code.
+
+## Step 2: one cost formula, deterministic ordering
+
+**Tasks**
+- `cost.rs`: `CostTable` (8 entries indexed by `Terrain`) and `step_cost(from, to, &CostTable) -> Option<u32>`.
+  - `Unknown` is impassable (`None`).
+  - Water/land transition penalty `= cost[Water] × 3` lives only here.
+  - Overflow-safe additions.
+- A shared 4-neighbour iterator on the map.
+- Replace the four copies in `calc_territory`, `distance_map` and `auto_grow` with `step_cost`.
+- Explicit tie-breaks:
+  - `State` orders by cost, then tile index.
+  - `AutoGrowState` orders by sort cost, true cost, tile index, then empire (initiative order arrives in step 5).
+  - `Eq` and `Ord` agree.
+- `empires` and `grow_counts` become `BTreeMap`.
+
+**Done when**
+- Unit tests cover `step_cost` for every terrain pair.
+- Hand-made maps of a few tiles check distances and growth.
+- A test shows that two empires at equal cost resolve to a fixed winner.
+
+## Step 3: fix existing bugs (each with a regression test)
+
+| Bug | Fix |
+|---|---|
+| `import_resource_data` appends instead of replacing | Replace in place, validate dimensions |
+| `string_to_vec` returns a vector of the wrong size on mismatch | Return an error; callers fall back to empty resources of the correct size |
+| `add_empire` claims a tile before checking it is land; unchecked bounds | Validate bounds and terrain first, return an error |
+| `calc_territory` takes tiles from other empires | Claims only neutral tiles |
+| Unknown-tile cost differs (999 / 9999 / 99999) | Impassable everywhere through `step_cost` |
+| `World::new` accepts ragged map files | Return `EngineError::InvalidMap` |
+| `panic!`/`expect`/`unwrap` on input | `Result` with `EngineError` |
+
+The JS API stays compatible: functions that returned `bool` keep doing so; functions that panicked now log and do nothing.
+
+## Step 4: `GameState` and serialization
+
+**Types (draft)**
+```rust
+pub struct GameState {
+    pub map: Map,                       // terrain + resources, fixed during a game
+    pub owners: Vec<u8>,                // per tile: 0 = neutral, else seat + 1
+    pub dist: Vec<u32>,                 // per tile: path cost from owner's territory origin
+    pub empires: Vec<Empire>,           // indexed by seat
+    pub cities: Vec<City>,
+    pub relations: Vec<Relation>,       // seats × seats matrix
+    pub alliances: Vec<Option<AllianceId>>, // indexed by seat
+    pub settings: GameSettings,
+    pub turn: u32,
+    pub seed: u64,
+}
+
+pub struct Empire {
+    pub seat: u8,
+    pub color: u32,
+    pub base_costs: CostTable,          // fixed at game start
+    pub modifiers: Vec<Modifier>,       // bonuses; effective costs derived
+    pub treasury: u32,
+    pub capital_city: Option<CityId>,
+    pub captured_total: u32,            // % of capture threshold
+    pub eliminated: bool,
+}
+```
+- `effective_costs(empire) -> CostTable` implements the formula in MULTYPLAYER.md §4.1.
+- Serialization with `serde` and `postcard` (compact, stable binary format).
+- `state_hash(&GameState) -> u64` using xxHash3 over the serialized bytes.
+
+**Done when** round-trip tests (serialize → deserialize → equal hash) pass.
+
+## Step 5: orders and `apply_turn` (MVP: `PlaceCapital`, `Expand`)
+
+**Tasks**
+- `Order` enum and `validate(&GameState, seat, &[Order]) -> Vec<OrderResult>`.
+- `apply_turn(&GameState, &[(seat, Vec<Order>)]) -> (GameState, Vec<Event>)` running the phases in MULTYPLAYER.md §4. MVP phases: Validate → Expansion → Victory check; others are empty stubs to fill in later.
+- **Simultaneous expansion:** all `Expand` orders run through one multi-source priority queue. A contested tile goes to the lowest cost; ties go to initiative order `(seat + turn) % players`.
+- Events record tile claims in claim order (used later for diffs and animation).
+- `PlaceCapital` in turn 0: capitals on the same tile, or overlapping claims, resolve by initiative.
+
+**Done when**
+- Golden tests: scripted multi-turn games on a small map whose final `state_hash` matches stored values.
+- Property test: shuffling the order in which players' orders are passed in doesn't change the result.
+
+## Step 6: views, diffs and hashes
+
+- `view_for(&GameState, &[Event], seat) -> (View, Diff)`. With fog off, the whole map is visible.
+- `apply_diff(&mut View, &Diff)` on the client.
+- `view_hash(&View) -> u64`.
+- **Done when** a test proves `apply_diff(view_n, diff_n) == view_for(state_n+1)` for every seat over a scripted game.
+
+## Step 7: server build and cross-target check
+
+- `engine-node` crate: thin `wasm-bindgen` bindings for Node (`wasm-pack build --target nodejs`), single-threaded, no thread flags. It exposes `apply_turn(stateBytes, ordersJson) -> { stateBytes, diffs, hash }`.
+- **Cross-target test:** the golden scenarios produce the same `state_hash` natively and in the Node WASM build.
+
+---
+
+## After the MVP (follows MULTYPLAYER.md delivery phases)
+
+| Phase | Engine work |
+|---|---|
+| 2. Economy and victory | Income/upkeep phases, `BuildCity`, `ImproveEconomy`, modifiers, `victoryPercent` with alliance shares |
+| 3. War and diplomacy | Relations matrix, treaties, `DeclareWar`, conquest with defence multiplier, capital relocation, capture weights |
+| 4. Fog of war | Visibility, allied vision, fog-aware views |
+
+---
+
+## Commands
+
+```bash
+# native tests (rules only)
+cd rust_simulator && cargo test -p engine-core
+
+# browser package → rust_simulator/pkg (used by the frontend)
+cd rust_simulator && ./scripts/build-wasm.sh
+# or from the frontend
+cd Map_Simulator_Optimized && npm run wasm
+```

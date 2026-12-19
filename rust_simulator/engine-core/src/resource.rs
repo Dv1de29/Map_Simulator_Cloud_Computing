@@ -1,4 +1,5 @@
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A resource that can sit on a liveable tile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(u8)]
 pub enum Resource {
     None = 0,
@@ -31,12 +32,12 @@ impl Resource {
         }
     }
 
-    pub fn to_u8(&self) -> u8 {
-        *self as u8
+    pub fn to_u8(self) -> u8 {
+        self as u8
     }
 
-    // Characters for map string export/import
-    // g=Gold, s=Silver, *=Gems, c=Coal, C=Cows, w=Wheat, f=Fish, S=Silk, !=Spices, v=Wine
+    /// Characters used in resource map files:
+    /// g=Gold, s=Silver, *=Gems, c=Coal, C=Cows, w=Wheat, f=Fish, S=Silk, !=Spices, v=Wine, anything else=None
     pub fn from_char(c: char) -> Resource {
         match c {
             'g' => Resource::Gold,
@@ -53,7 +54,7 @@ impl Resource {
         }
     }
 
-    pub fn to_char(&self) -> char {
+    pub fn to_char(self) -> char {
         match self {
             Resource::Gold => 'g',
             Resource::Silver => 's',
@@ -69,7 +70,8 @@ impl Resource {
         }
     }
 
-    pub fn get_value(&self) -> u32 {
+    /// Economic value of the resource.
+    pub fn value(self) -> u32 {
         match self {
             Resource::Gold => 100,
             Resource::Silver => 70,
@@ -84,21 +86,18 @@ impl Resource {
             Resource::None => 0,
         }
     }
+}
 
-    // Returns Color in Little Endian (0xAABBGGRR) format for the pixel buffer
-    pub fn get_color(&self) -> u32 {
-        match self {
-            Resource::Gold   => 0xFF00D7FF, // #FFD700
-            Resource::Silver => 0xFFC0C0C0, // #C0C0C0
-            Resource::Gems   => 0xFFD670DA, // #DA70D6 (Orchid)
-            Resource::Coal   => 0xFF4F4F2F, // #2F4F4F (Dark Slate Grey)
-            Resource::Cows   => 0xFF2D52A0, // #A0522D (Sienna)
-            Resource::Wheat  => 0xFFB3DEF5, // #F5DEB3 (Wheat)
-            Resource::Fish   => 0xFFEEEEAF, // #AFEEEE (Pale Turquoise)
-            Resource::Silk   => 0xFFB469FF, // #FF69B4 (Hot Pink)
-            Resource::Spices => 0xFF1E69D2, // #D2691E (Chocolate)
-            Resource::Wine   => 0xFF000080, // #800000 (Maroon)
-            Resource::None   => 0x00000000, // Transparent or handle separately
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn char_round_trip() {
+        for v in 0..=10u8 {
+            let r = Resource::from_u8(v);
+            assert_eq!(r.to_u8(), v);
+            assert_eq!(Resource::from_char(r.to_char()), r);
         }
     }
 }

@@ -1,10 +1,8 @@
-[build]
-# These flags tell Rust: "We are using SharedArrayBuffer"
-rustflags = ["-C", "target-feature=+atomics,+bulk-memory,+mutable-globals"]
-
+# Threaded browser build only: wasm-bindgen-rayon needs atomics + bulk-memory (SharedArrayBuffer).
+# These flags are scoped to wasm32 so native builds and tests (`cargo test`) are unaffected.
 [target.wasm32-unknown-unknown]
 rustflags = ["-C", "target-feature=+atomics,+bulk-memory,+mutable-globals"]
 
 [unstable]
-# 2. Recompile the standard library so it supports threads (Mutex, Arc, etc.)
+# Rebuild std with thread support (Mutex, Arc, ...) for wasm32. Nightly only.
 build-std = ["std", "panic_abort"]

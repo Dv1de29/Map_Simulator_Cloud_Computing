@@ -1,0 +1,7 @@
+[package]
+name = "engine_core"
+description = "Deterministic game rules for Empire Simulation Map (no browser or platform dependencies)"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
