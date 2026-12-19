@@ -67,6 +67,21 @@ impl Map {
         self.resources[index]
     }
 
+    /// The orthogonal neighbours of tile `index` that lie on the map, always in the order
+    /// up, down, left, right (the order matters for determinism).
+    pub fn neighbors(&self, index: usize) -> impl Iterator<Item = usize> + use<> {
+        let (w, h) = (self.width, self.height);
+        let (x, y) = (index % w, index / w);
+        [
+            (y > 0).then(|| index - w),
+            (y + 1 < h).then(|| index + w),
+            (x > 0).then(|| index - 1),
+            (x + 1 < w).then(|| index + 1),
+        ]
+        .into_iter()
+        .flatten()
+    }
+
     /// Map editor: change one tile's terrain.
     pub fn set_terrain(&mut self, index: usize, terrain: Terrain) {
         self.tiles[index] = terrain;
@@ -158,6 +173,19 @@ mod tests {
     fn ignores_empty_lines_and_whitespace() {
         let map = Map::parse("\n PP \n\nMM\n", None);
         assert_eq!((map.width(), map.height()), (2, 2));
+    }
+
+    #[test]
+    fn neighbors_in_fixed_order_and_clipped() {
+        // 3x3 grid, indices:
+        // 0 1 2
+        // 3 4 5
+        // 6 7 8
+        let map = Map::parse("PPP\nPPP\nPPP", None);
+        assert_eq!(map.neighbors(4).collect::<Vec<_>>(), vec![1, 7, 3, 5]);
+        assert_eq!(map.neighbors(0).collect::<Vec<_>>(), vec![3, 1]);
+        assert_eq!(map.neighbors(8).collect::<Vec<_>>(), vec![5, 7]);
+        assert_eq!(map.neighbors(2).collect::<Vec<_>>(), vec![5, 1]);
     }
 
     #[test]

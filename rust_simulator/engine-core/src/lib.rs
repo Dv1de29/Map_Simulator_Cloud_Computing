@@ -5,12 +5,14 @@
 //! integer maths only, no iteration over hash maps, no threads, no logging.
 //! See RUST_IMPLEMENTATION.md at the repository root.
 
+pub mod cost;
 pub mod map;
 pub mod pathfinding;
 pub mod resource;
 pub mod terrain;
 pub mod world;
 
+pub use cost::{CostTable, MISSING_COST, step_cost};
 pub use map::Map;
 pub use pathfinding::distance_map;
 pub use resource::Resource;
@@ -18,8 +20,8 @@ pub use terrain::Terrain;
 pub use world::{Empire, World};
 
 /// Default movement cost per terrain, indexed by `Terrain`.
-pub const INITIAL_COSTS: [u32; Terrain::COUNT] = [
-    9999, // 0: Unknown
+pub const INITIAL_COSTS: CostTable = CostTable::new([
+    9999, // 0: Unknown (impassable anyway, see `step_cost`)
     25,   // 1: Water
     10,   // 2: River
     15,   // 3: Plain
@@ -27,4 +29,4 @@ pub const INITIAL_COSTS: [u32; Terrain::COUNT] = [
     60,   // 5: Desert
     20,   // 6: Forest
     100,  // 7: Ice
-];
+]);

@@ -3,7 +3,7 @@
 
 mod colors;
 
-use engine_core::{Resource, Terrain};
+use engine_core::{CostTable, MISSING_COST, Resource, Terrain};
 use rayon::prelude::*;
 use wasm_bindgen::prelude::*;
 
@@ -172,7 +172,8 @@ impl World {
         settings: Vec<u32>,
     ) {
         let start_index = start_y * self.core.width() + start_x;
-        self.dist_map = engine_core::distance_map(self.core.map(), start_index, &settings);
+        let costs = CostTable::from_slice(&settings, MISSING_COST);
+        self.dist_map = engine_core::distance_map(self.core.map(), start_index, &costs);
     }
 
     pub fn auto_grow(&mut self, size: u32, use_resources: bool) {

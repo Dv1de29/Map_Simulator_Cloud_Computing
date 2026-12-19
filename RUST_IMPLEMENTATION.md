@@ -67,7 +67,9 @@ rust_simulator/                 Cargo workspace
 - The generated `pkg/rust_simulator.d.ts` exposes the same API as before the split.
 - The frontend builds (`npm run build`) without changes to its code.
 
-## Step 2: one cost formula, deterministic ordering
+## Step 2: one cost formula, deterministic ordering ✅ done
+
+> Verified: 24 native tests pass (every terrain pair, neighbour order, heap pop order, equal-cost contest in both placement orders, unknown tiles blocking). Old and new engines still give pixel-identical output on all 8 maps (none contain unknown tiles). JS API unchanged; frontend builds; no warnings.
 
 **Tasks**
 - `cost.rs`: `CostTable` (8 entries indexed by `Terrain`) and `step_cost(from, to, &CostTable) -> Option<u32>`.
