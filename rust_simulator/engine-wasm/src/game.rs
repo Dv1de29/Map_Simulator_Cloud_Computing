@@ -55,6 +55,8 @@ struct EmpireJson {
     income: u32,
     land_tiles: u64,
     land_share: u32,
+    /// Average control (0–100) over owned land tiles.
+    avg_control: u32,
     capital_tile: Option<u32>,
     cities: u64,
     eliminated: bool,
@@ -78,6 +80,7 @@ struct TileJson {
     resource_value: u32,
     owner: Option<Seat>,
     city: Option<u32>,
+    control: u8,
 }
 
 #[derive(Serialize)]
@@ -99,6 +102,7 @@ pub struct Game {
     state: GameState,
     terrain_buffer: Vec<u32>,
     ownership_buffer: Vec<u32>,
+    control_buffer: Vec<u32>,
     /// Tiles claimed in the last `play_turn`, flattened `[seat, tile, seat, tile, ...]` in claim order.
     last_claims: Vec<u32>,
     /// Tiles the last `preview` would claim for the previewed seat.
@@ -254,6 +258,7 @@ impl Game {
                     income: if e.eliminated { 0 } else { rules::income(rules, s) },
                     land_tiles: s.land_tiles,
                     land_share: land_share(&self.state, &[e.seat]),
+                    avg_control: s.land_control.checked_div(s.land_tiles).unwrap_or(0) as u32,
                     capital_tile: e.capital_city.and_then(|id| self.state.city(id)).map(|c| c.tile),
                     cities: s.cities,
                     eliminated: e.eliminated,
@@ -292,6 +297,7 @@ impl Game {
             resource_value: map.resource(tile).value(),
             owner: self.state.owner(tile),
             city: self.state.city_at(tile).map(|c| c.id),
+            control: self.state.control(tile),
         })
     }
 
@@ -321,6 +327,25 @@ impl Game {
     pub fn ownership_ptr(&self) -> *const u32 {
         self.ownership_buffer.as_ptr()
     }
+
+    /// Zone of control of owned tiles: red (low) → yellow → green (full); neutral transparent.
+    pub fn render_control(&mut self) {
+        let control = self.state.control_map();
+        let state = &self.state;
+        self.control_buffer.par_iter_mut().enumerate().for_each(|(tile, pixel)| {
+            *pixel = if state.owner(tile).is_some() { control_color(control[tile]) } else { 0 };
+        });
+    }
+
+    pub fn control_ptr(&self) -> *const u32 {
+        self.control_buffer.as_ptr()
+    }
+
+    /// Median control per grid cell of `cell × cell` tiles, row-major with
+    /// `ceil(width / cell)` columns; 255 = no owned tile in the cell.
+    pub fn control_grid(&self, cell: usize) -> Vec<u8> {
+        engine_core::control::control_grid(&self.state, cell)
+    }
 }
 
 impl Game {
@@ -330,6 +355,7 @@ impl Game {
             state,
             terrain_buffer: vec![0xFF000000; size],
             ownership_buffer: vec![0; size],
+            control_buffer: vec![0; size],
             last_claims: Vec::new(),
             preview_claims: Vec::new(),
         };
@@ -337,4 +363,11 @@ impl Game {
         game.render_ownership();
         game
     }
+}
+
+/// 0xAABBGGRR for a control value: 0 red, 50 yellow, 100 green.
+fn control_color(control: u8) -> u32 {
+    let c = u32::from(control.min(100));
+    let (r, g) = if c <= 50 { (255, c * 255 / 50) } else { ((100 - c) * 255 / 50, 255) };
+    0xFF00_0000 | (40 << 16) | (g << 8) | r
 }

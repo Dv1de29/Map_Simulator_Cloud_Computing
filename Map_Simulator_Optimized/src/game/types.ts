@@ -57,6 +57,8 @@ export interface EmpireInfo {
     income: number;
     landTiles: number;
     landShare: number;
+    /** Average zone of control (0–100) over owned land. */
+    avgControl: number;
     capitalTile: number | null;
     cities: number;
     eliminated: boolean;
@@ -76,6 +78,8 @@ export interface TileInfo {
     resourceValue: number;
     owner: number | null;
     city: number | null;
+    /** Zone of control, 0–100 (0 when neutral). */
+    control: number;
 }
 
 export interface RulesInfo {
@@ -88,6 +92,12 @@ export interface RulesInfo {
         city_cost: number;
         expansion_price_pct: number;
         capital_claim_budget: number;
+        expansion_pull_pct: number;
+        capital_control: number;
+        capital_control_range: number;
+        city_control: number;
+        city_control_range: number;
+        min_control: number;
     };
 }
 

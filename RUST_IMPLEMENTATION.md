@@ -171,17 +171,20 @@ Single-player runs entirely in the browser: the WASM build calls the same `apply
 
 **Decisions made while implementing**
 - **Expansion is a race measured in gold spent.** Every `Expand` order is an agent; the agent that has spent the least acts next (ties: initiative `(seat + turn) % players`, then submission order). A contested tile goes to whoever reaches it more cheaply, not whoever is processed first.
-- **Direction:** an agent claims tiles in order of `path cost + Manhattan distance to target × cheapest terrain cost`. The cheapest path toward the target is claimed first, then the area around it widens.
+- **Direction ("direction discount"):** an agent claims tiles in order of a direction-weighted path cost: each step's terrain cost × `1 + pull × Δ`, where Δ ∈ [−1, 1] is the change in straight-line distance to the target. With `expansion_pull_pct` = 50 (a `Rules` value, 0–90), a step toward the target counts ×0.5, sideways ×1, away ×1.5, so on even terrain the area reaches 3× farther toward the target. Because the factor multiplies the empire's own costs, **the shape doesn't depend on slider values**, only on relative terrain costs; gold is still charged at the real cost. (Replaced a first version whose pull used the cheapest terrain cost, which made Expand more or less directional depending on the sliders.)
 - **Water is crossed, never claimed;** the crossing cost is paid on the next land tile. Only neutral tiles are claimed until war exists.
 - **Budgets are capped by the treasury** after city building, in submission order; only gold actually spent is deducted.
 - **A new capital claims a free start area:** every tile within `capital_claim_budget` path cost (a radius, not a gold budget).
 - **Cities can be built on any liveable tile of your territory** without a city (no distance rule). The capital counts as a city for income.
+- **Zone of control** ([`control.rs`](rust_simulator/engine-core/src/control.rs), formulas in `rules.rs`): every owned tile has control 0–100. The capital gives 100 on its tile, falling linearly to 0 at `capital_control_range` (60 tiles). Each other city adds `city_control × level` (50) falling to 0 at `city_control_range` (20 tiles). Contributions add up, capped at 100, with a floor of `min_control` (10) on any owned tile; neutral tiles are 0. Distance is straight-line in tiles, so control doesn't depend on the terrain sliders. Control is **derived** (not saved): rebuilt on load and twice per turn (before income, and at the end).
+- **Per-tile income is scaled by control:** land income and resource income use `Σ control / 100` instead of a plain tile count; base and city income aren't scaled. Distant land pays less until a city is built near it.
+- **Capturing (war phase, not built yet):** the cost to take a tile will scale down with the defender's control on it, so frontier and remote land is easier to take than the core.
 - **Victory:** alliance (or lone empire) land share ≥ `victory_percent` of liveable tiles; tied top groups all win; finished games reject further turns.
-- Rule defaults: base income 50, 1.5 gold per land tile, 10% of resource values, 25 per city level, city 200 gold, expansion gold = path cost, start radius 150, starting treasury 100. `STATE_FORMAT_VERSION` is now 2.
+- Rule defaults: base income 50, 1.5 gold per land tile, 10% of resource values, 25 per city level, city 200 gold, expansion gold = path cost, start radius 150, starting treasury 100, expansion pull 50%, control 100/60 tiles (capital), 50/20 tiles per city level, minimum 10. `STATE_FORMAT_VERSION` is now 4.
 
 **Measured** (4 players spending everything each turn): a turn takes **~1 ms** on the 720×360 world map. **Pace is too slow with the defaults:** about 8% territory growth per turn, so after 35 turns each empire holds 1–2% of the world map. Also, without war, 4 empires fill the map and stall below a 40% victory share. Both are balance items for later.
 
-> Verified: 75 native tests pass in debug and release, including capitals, income, treasury caps, direction, water crossing, contested tiles with rotating initiative, cost-based priority, cities, victory (solo and alliance), bad input, a scripted 3-player game pinned by a **golden hash**, and a check that the order seats are submitted in doesn't change the result.
+> Verified: 85 native tests pass in debug and release, including capitals, income, treasury caps, direction, water crossing, contested tiles with rotating initiative, cost-based priority, the 3:1 direction ratio, shape unchanged when costs are scaled, even growth with no pull, control falloff, city zones (own tiles only, capped), control-scaled income, control rebuilt after load and each turn, cities, victory (solo and alliance), bad input, a scripted 3-player game pinned by a **golden hash**, and a check that the order seats are submitted in doesn't change the result.
 
 ## Step 6: views, diffs and hashes (multiplayer)
 
@@ -202,7 +205,7 @@ Single-player runs entirely in the browser: the WASM build calls the same `apply
 | Phase | Engine work |
 |---|---|
 | 2. Economy and victory | Income/upkeep phases, `BuildCity`, `ImproveEconomy`, modifiers, `victoryPercent` with alliance shares |
-| 3. War and diplomacy | Relations matrix, treaties, `DeclareWar`, conquest with defence multiplier, capital relocation, capture weights |
+| 3. War and diplomacy | Relations matrix, treaties, `DeclareWar`, conquest with defence multiplier **scaled by the defender's zone of control** (cheaper where control is low), capital relocation, capture weights |
 | 4. Fog of war | Visibility, allied vision, fog-aware views |
 
 ---

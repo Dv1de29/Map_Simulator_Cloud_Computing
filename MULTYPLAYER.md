@@ -167,7 +167,7 @@ Rules:
 - **Relations are public.** Everyone can see who is at war with or allied to whom. The *content* of pending proposals is visible only to the two parties.
 
 **Conquest (draft; details decided during implementation):**
-- At war, enemy tiles can be claimed by `Expand`. The cost of claiming one is `effective terrain cost × defence multiplier`.
+- At war, enemy tiles can be claimed by `Expand`. The cost of claiming one is `effective terrain cost × defence multiplier`, and the defence multiplier grows with the defender's **zone of control** on that tile (0–100: highest near the capital and cities, lowest on remote land), so frontier land is easier to capture than the core.
 - The defence multiplier is higher near enemy cities and highest at the capital.
 - Losing a city removes the modifiers that city granted.
 

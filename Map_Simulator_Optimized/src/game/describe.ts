@@ -44,7 +44,8 @@ export function describeTile(tile: TileInfo): string {
         ? `, ${get_activeInfo_resource(tile.resource).name} (${tile.resourceValue})` : '';
     const owner = tile.owner === null ? 'neutral' : `empire ${tile.owner + 1}`;
     const city = tile.city !== null ? ', city' : '';
-    return `${terrain}${resource}: ${owner}${city}`;
+    const control = tile.owner !== null ? `, control ${tile.control}` : '';
+    return `${terrain}${resource}: ${owner}${city}${control}`;
 }
 
 /** 0xAABBGGRR (pixel-buffer colour) → "#RRGGBB". */

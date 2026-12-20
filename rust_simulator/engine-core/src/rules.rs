@@ -6,6 +6,8 @@
 //! - [`expansion_price`]: how much gold claiming a tile costs, from its path cost.
 //! - [`city_build_cost`]: whether a city may be built on a tile, and its price.
 //! - [`can_place_capital`]: whether a capital may be placed on a tile.
+//! - [`capital_control`], [`city_control`], [`clamp_control`]: the zone of control (see
+//!   `control.rs`), which also scales per-tile income.
 //!
 //! To change a rule, change the function here. If a new rule needs more inputs, add a field to
 //! [`EconomySnapshot`] (filled in one place, `EconomySnapshot::collect`) or read it from the
@@ -15,6 +17,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    control::DIST_SCALE,
     order::Rejection,
     state::{GameState, Seat},
 };
@@ -34,8 +37,41 @@ pub struct Rules {
     pub city_cost: u32,
     /// Gold per 100 points of path cost when expanding (100 = gold equals path cost).
     pub expansion_price_pct: u32,
-    /// Free path-cost budget claimed around a newly placed capital.
+    /// Free path-cost radius claimed around a newly placed capital.
     pub capital_claim_budget: u32,
+    /// How strongly `Expand` grows toward its target, 0–90 (see `expansion.rs`). With 50, a step
+    /// toward the target counts ×0.5 for claim order, sideways ×1, away ×1.5. Doesn't affect price.
+    pub expansion_pull_pct: u32,
+    /// Control on the capital tile; falls off linearly to 0 at `capital_control_range` tiles.
+    pub capital_control: u32,
+    pub capital_control_range: u32,
+    /// Control a city adds on its own tile, per city level; falls off linearly to 0 at
+    /// `city_control_range` tiles. Added on top of the capital's control (capped at 100).
+    pub city_control: u32,
+    pub city_control_range: u32,
+    /// Lowest control of any owned tile, however remote.
+    pub min_control: u32,
+}
+
+/// Highest allowed `expansion_pull_pct`: a step toward the target always keeps some cost.
+pub const MAX_EXPANSION_PULL_PCT: u32 = 90;
+
+impl Rules {
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        if self.expansion_pull_pct > MAX_EXPANSION_PULL_PCT {
+            return Err(format!(
+                "expansion_pull_pct must be 0–{MAX_EXPANSION_PULL_PCT}, got {}",
+                self.expansion_pull_pct
+            ));
+        }
+        if self.capital_control_range == 0 || self.city_control_range == 0 {
+            return Err("control ranges must be at least 1 tile".into());
+        }
+        if self.min_control > MAX_CONTROL {
+            return Err(format!("min_control must be 0–{MAX_CONTROL}, got {}", self.min_control));
+        }
+        Ok(())
+    }
 }
 
 impl Default for Rules {
@@ -48,9 +84,18 @@ impl Default for Rules {
             city_cost: 200,
             expansion_price_pct: 100,
             capital_claim_budget: 150,
+            expansion_pull_pct: 50,
+            capital_control: 100,
+            capital_control_range: 60,
+            city_control: 50,
+            city_control_range: 20,
+            min_control: 10,
         }
     }
 }
+
+/// Highest control a tile can have.
+pub const MAX_CONTROL: u32 = 100;
 
 /// Everything `income` may depend on, for one empire, gathered in one pass over the map.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -58,8 +103,10 @@ pub struct EconomySnapshot {
     pub has_capital: bool,
     /// Owned liveable tiles.
     pub land_tiles: u64,
-    /// Sum of `Resource::value()` over owned tiles.
-    pub resource_value: u64,
+    /// Sum of control (0–100) over owned liveable tiles: 100 per fully controlled tile.
+    pub land_control: u64,
+    /// Sum of `Resource::value() × control` over owned tiles (divide by 100 for full value).
+    pub resource_control: u64,
     pub cities: u64,
     /// Sum of city levels.
     pub city_levels: u64,
@@ -73,10 +120,12 @@ impl EconomySnapshot {
         for tile in 0..map.len() {
             if let Some(seat) = state.owner(tile) {
                 let s = &mut snapshots[seat as usize];
+                let control = u64::from(state.control(tile));
                 if map.terrain(tile).is_liveable() {
                     s.land_tiles += 1;
+                    s.land_control += control;
                 }
-                s.resource_value += u64::from(map.resource(tile).value());
+                s.resource_control += u64::from(map.resource(tile).value()) * control;
             }
         }
         for city in state.cities() {
@@ -92,13 +141,15 @@ impl EconomySnapshot {
 }
 
 /// Gold earned this turn. Empires that haven't placed a capital earn nothing.
+/// Per-tile income (land and resources) is scaled by each tile's control: a tile at 100 control
+/// pays in full, a tile at 30 pays 30%. Base and city income are not scaled.
 pub fn income(rules: &Rules, s: &EconomySnapshot) -> u32 {
     if !s.has_capital {
         return 0;
     }
     let total = u64::from(rules.base_income)
-        + s.land_tiles * u64::from(rules.tile_income_per_100) / 100
-        + s.resource_value * u64::from(rules.resource_income_pct) / 100
+        + s.land_control * u64::from(rules.tile_income_per_100) / (100 * 100)
+        + s.resource_control * u64::from(rules.resource_income_pct) / (100 * 100)
         + s.city_levels * u64::from(rules.city_income);
     total.min(u64::from(u32::MAX)) as u32
 }
@@ -125,6 +176,30 @@ pub fn city_build_cost(state: &GameState, seat: Seat, tile: usize) -> Result<u32
         return Err(Rejection::CityExists);
     }
     Ok(state.settings().rules.city_cost)
+}
+
+/// Linear falloff: `peak` at distance 0, 0 at `range_tiles` (distance in `1/DIST_SCALE` tiles).
+fn linear_falloff(peak: u32, range_tiles: u32, distance: u64) -> u32 {
+    let range = u64::from(range_tiles) * DIST_SCALE;
+    if distance >= range {
+        return 0;
+    }
+    (u64::from(peak) * (range - distance) / range) as u32
+}
+
+/// Control the capital projects onto one of its empire's tiles at `distance`.
+pub fn capital_control(rules: &Rules, distance: u64) -> u32 {
+    linear_falloff(rules.capital_control, rules.capital_control_range, distance)
+}
+
+/// Control a (non-capital) city of `level` adds onto one of its empire's tiles at `distance`.
+pub fn city_control(rules: &Rules, level: u8, distance: u64) -> u32 {
+    linear_falloff(rules.city_control.saturating_mul(u32::from(level)), rules.city_control_range, distance)
+}
+
+/// Final control of an owned tile from the summed contributions.
+pub fn clamp_control(rules: &Rules, raw: u32) -> u8 {
+    raw.clamp(rules.min_control.min(MAX_CONTROL), MAX_CONTROL) as u8
 }
 
 /// Whether `seat` may place its capital on `tile`. Capitals are free.
@@ -154,13 +229,31 @@ mod tests {
         let s = EconomySnapshot {
             has_capital: true,
             land_tiles: 200,
-            resource_value: 250,
+            land_control: 200 * 100,
+            resource_control: 250 * 100,
             cities: 2,
             city_levels: 3,
         };
-        // 50 base + 300 tiles + 25 resources + 75 cities
+        // Full control: 50 base + 300 tiles + 25 resources + 75 cities
         assert_eq!(income(&rules, &s), 450);
-        assert_eq!(income(&rules, &EconomySnapshot { has_capital: false, ..s }), 0);
+        assert_eq!(income(&rules, &EconomySnapshot { has_capital: false, ..s.clone() }), 0);
+        // Half control halves tile and resource income only: 50 + 150 + 12 + 75
+        let half = EconomySnapshot { land_control: 200 * 50, resource_control: 250 * 50, ..s };
+        assert_eq!(income(&rules, &half), 287);
+    }
+
+    #[test]
+    fn control_falloff() {
+        let rules = Rules::default();
+        let tiles = |n: u64| n * DIST_SCALE;
+        assert_eq!(capital_control(&rules, 0), 100);
+        assert_eq!(capital_control(&rules, tiles(30)), 50);
+        assert_eq!(capital_control(&rules, tiles(60)), 0);
+        assert_eq!(city_control(&rules, 1, 0), 50);
+        assert_eq!(city_control(&rules, 2, 0), 100);
+        assert_eq!(city_control(&rules, 1, tiles(10)), 25);
+        assert_eq!(clamp_control(&rules, 0), 10);
+        assert_eq!(clamp_control(&rules, 180), 100);
     }
 
     #[test]

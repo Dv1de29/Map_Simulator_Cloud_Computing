@@ -6,7 +6,7 @@ import { fetchMap, formatSettings, hexToColorInt } from '../assets/utils';
 import { INITIAL_SETTINGS } from '../assets/initials';
 import { SlidersSettings, type SettingsValue, type TerrainKey } from '../types/types';
 import Slider from '../components/Slider';
-import GameMap from './GameMap';
+import GameMap, { type MapLayerMode } from './GameMap';
 import { coords, describeOrder, describeResult, describeTile } from './describe';
 import type {
     CityInfo, EmpireInfo, GameSetup, Order, OrderReport, PreviewResult, RulesInfo, TileInfo, TurnResult,
@@ -58,6 +58,7 @@ function GameScreen() {
     const [lastTurn, setLastTurn] = useState<{ result: TurnResult; orders: Order[] } | null>(null);
     const [animation, setAnimation] = useState<Uint32Array | null>(null);
     const [hover, setHover] = useState<{ tile: number; info: TileInfo } | null>(null);
+    const [layer, setLayer] = useState<MapLayerMode>('territory');
 
     const game = gameRef.current;
     const bump = () => setRevision(r => r + 1);
@@ -201,7 +202,7 @@ function GameScreen() {
     // ------------------------------------------------------------------ setup screen
     if (!game || !info || !me) {
         return (
-            <div className="game-page">
+            <div className="game-page play-page">
                 <aside className="settings-aside game-sidebar">
                     <h2>New game</h2>
                     <label className="field">
@@ -258,7 +259,7 @@ function GameScreen() {
         (preview.result?.reports ?? []).map(r => [r.index, r]));
 
     return (
-        <div className="game-page">
+        <div className="game-page play-page">
             <aside className="settings-aside game-sidebar">
                 <div className="hud">
                     <div className="hud-title" style={{ borderColor: setup.color }}>{empireName}</div>
@@ -269,6 +270,7 @@ function GameScreen() {
                         <span>Land</span><b>{me.landShare}% / {info.rules.victoryPercent}%</b>
                         <span>Tiles</span><b>{me.landTiles}</b>
                         <span>Cities</span><b>{me.cities}</b>
+                        <span>Avg. control</span><b>{me.avgControl}</b>
                     </div>
                     <div className="progress">
                         <div style={{ width: `${Math.min(100, (me.landShare / info.rules.victoryPercent) * 100)}%` }} />
@@ -364,8 +366,24 @@ function GameScreen() {
                 {error && <p className="error">{error}</p>}
             </aside>
             <aside className="map-aside">
+                <div className="map-layer-switch">
+                    <button className={layer === 'territory' ? 'active' : ''} onClick={() => setLayer('territory')}>
+                        Territory
+                    </button>
+                    <button className={layer === 'control' ? 'active' : ''} onClick={() => setLayer('control')}>
+                        Control
+                    </button>
+                    {layer === 'control' && (
+                        <span className="legend">
+                            <i style={{ background: '#ff2828' }} /> low
+                            <i style={{ background: '#ffff28' }} /> medium
+                            <i style={{ background: '#28ff28' }} /> full
+                        </span>
+                    )}
+                </div>
                 <GameMap
                     game={game}
+                    layer={layer}
                     memory={memory}
                     revision={revision}
                     empires={info.empires}

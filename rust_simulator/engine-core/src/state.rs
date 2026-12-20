@@ -24,7 +24,7 @@ pub type AllianceId = u8;
 pub const MAX_PLAYERS: usize = 8;
 
 /// Prefix byte of `to_bytes`. Bump it whenever the serialized layout changes.
-pub const STATE_FORMAT_VERSION: u8 = 2;
+pub const STATE_FORMAT_VERSION: u8 = 4;
 
 /// Game rules chosen in the lobby; locked once the game starts.
 /// Lobby-only values (turn duration, max players) live on the server, not here.
@@ -74,7 +74,7 @@ impl GameSettings {
         if self.capture_threshold == 0 {
             return Err("capture_threshold must be positive".into());
         }
-        Ok(())
+        self.rules.validate()
     }
 }
 
@@ -153,6 +153,10 @@ pub struct GameState {
     seed: u64,
     /// Seats that won. Empty while the game is running.
     winners: Vec<Seat>,
+    /// Zone of control per tile (0–100). Derived from ownership, capitals and cities; not
+    /// serialized, rebuilt on load and during `apply_turn` (see `control.rs`).
+    #[serde(skip)]
+    control: Vec<u8>,
 }
 
 impl GameState {
@@ -202,6 +206,7 @@ impl GameState {
             turn: 0,
             seed,
             winners: Vec::new(),
+            control: vec![0; size],
         };
         state.recompute_effective_costs();
         Ok(state)
@@ -262,6 +267,15 @@ impl GameState {
     /// Owner of a tile, or `None` if neutral.
     pub fn owner(&self, tile: usize) -> Option<Seat> {
         self.owners[tile].checked_sub(1)
+    }
+
+    /// Zone of control of a tile, 0–100 (0 for neutral tiles).
+    pub fn control(&self, tile: usize) -> u8 {
+        self.control[tile]
+    }
+
+    pub fn control_map(&self) -> &[u8] {
+        &self.control
     }
 
     /// Path cost recorded for an owned tile; `u32::MAX` if unowned.
@@ -327,6 +341,11 @@ impl GameState {
         self.recompute_effective_costs();
     }
 
+    /// Rebuilds the zone of control from ownership, capitals and cities.
+    pub(crate) fn recompute_control(&mut self) {
+        self.control = crate::control::compute(self);
+    }
+
     pub(crate) fn advance_turn(&mut self) {
         self.turn += 1;
         self.recompute_effective_costs();
@@ -365,6 +384,7 @@ impl GameState {
             .map_err(|e| EngineError::InvalidState(format!("can't decode: {e}")))?;
         state.validate().map_err(EngineError::InvalidState)?;
         state.recompute_effective_costs();
+        state.recompute_control();
         Ok(state)
     }
 
@@ -466,6 +486,7 @@ mod tests {
                 expires_turn: None,
             },
         );
+        state.recompute_control();
         state
     }
 
@@ -581,7 +602,7 @@ mod tests {
         assert_eq!(sample_state().state_hash(), GOLDEN_HASH);
     }
 
-    const GOLDEN_HASH: u64 = 11491020783778954330;
+    const GOLDEN_HASH: u64 = 75051958550839082;
 
     #[test]
     fn from_bytes_rejects_bad_input() {

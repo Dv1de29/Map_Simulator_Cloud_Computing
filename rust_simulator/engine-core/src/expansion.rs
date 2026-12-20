@@ -7,10 +7,20 @@
 //! just by being processed first.
 //!
 //! An agent grows from its empire's territory as it was at the start of the phase. It claims
-//! candidates in order of `f = g + h`, where `g` is the path cost from that territory and `h` is
-//! a lower bound on the remaining cost to the target (Manhattan distance × cheapest terrain).
-//! The cheapest path toward the target is claimed first, then the area around it widens.
-//! Without a target (`h = 0`) it grows as an even blob.
+//! candidates in order of a *direction-weighted* path cost: each step's terrain cost is multiplied
+//! by a factor that depends only on whether the step moves toward or away from the target
+//! ("direction discount"):
+//!
+//! ```text
+//! factor = 1 + pull × Δ      Δ = change in straight-line distance to the target, in [-1, 1]
+//! ```
+//!
+//! With `pull` = 50%: a step straight toward the target counts ×0.5, sideways ×1, away ×1.5, so on
+//! even terrain the claimed area reaches 3× farther toward the target than away from it. Because
+//! the factor multiplies the empire's own costs, scaling all of an empire's costs scales every
+//! priority equally: the shape doesn't depend on the slider values, only on the relative terrain
+//! costs (which is what the sliders are for). Gold is always charged at the real terrain cost.
+//! Without a target (a capital's start area) every factor is 1 and it grows as an even blob.
 //!
 //! Water is crossed but never claimed: the cost of crossing is paid when the next land tile is
 //! claimed. Only neutral tiles are claimed (conquest comes with war).
@@ -25,7 +35,6 @@ use crate::{
     order::Event,
     rules::expansion_price,
     state::{GameState, Seat},
-    terrain::Terrain,
 };
 
 /// One expansion to run this turn.
@@ -51,23 +60,30 @@ pub(crate) struct Outcome {
     pub claimed: u32,
 }
 
-/// Heap entry, popped lowest first: `(f, tile, pay, g, dist)`.
-/// `pay` is the path cost since the last owned tile; `dist` is the absolute distance stored in
-/// the state for the tile once claimed.
+/// Heap entry, popped lowest first: `(w, tile, pay, g, dist)`.
+/// `w` is the direction-weighted path cost (claim priority), `g` the plain path cost from the
+/// territory, `pay` the path cost since the last owned tile, and `dist` the absolute distance
+/// stored in the state once the tile is claimed.
 type Candidate = Reverse<(u64, u32, u32, u64, u32)>;
+
+/// Fixed-point scale for distances: 1 tile = `DIST_SCALE` units.
+const DIST_SCALE: u64 = 1024;
+/// A direction factor of 1.0 in fixed point (`DIST_SCALE` × 100 %).
+const FACTOR_ONE: i64 = (DIST_SCALE * 100) as i64;
 
 struct Agent {
     seat: Seat,
     target: Option<(usize, usize)>,
     limit: Limit,
     costs: CostTable,
-    min_cost: u64,
+    /// `rules.expansion_pull_pct`; 0 when there is no target.
+    pull_pct: i64,
     spent: u32,
     /// Ordering key between agents: gold spent, or for radius claims the path cost reached.
     progress: u64,
     claimed: u32,
     heap: BinaryHeap<Candidate>,
-    /// Best `g` seen for each water tile crossed, so crossings aren't repeated.
+    /// Best `w` seen for each water tile crossed, so crossings aren't repeated.
     water_seen: BTreeMap<usize, u64>,
     done: bool,
 }
@@ -83,23 +99,18 @@ pub(crate) fn run(
 ) -> Vec<Outcome> {
     let width = state.map().width();
     let owned = owned_tiles_by_seat(state);
+    let pull_pct = i64::from(state.settings().rules.expansion_pull_pct);
 
     let mut agents: Vec<Agent> = requests
         .iter()
         .map(|r| {
             let costs = *state.empire(r.seat).expect("seat checked by caller").effective_costs();
-            let min_cost = Terrain::ALL
-                .iter()
-                .filter(|&&t| t != Terrain::Unknown)
-                .map(|&t| u64::from(costs.get(t)))
-                .min()
-                .unwrap_or(0);
             let mut agent = Agent {
                 seat: r.seat,
                 target: r.target.map(|t| (t % width, t / width)),
                 limit: r.limit,
                 costs,
-                min_cost,
+                pull_pct: if r.target.is_some() { pull_pct } else { 0 },
                 spent: 0,
                 progress: 0,
                 claimed: 0,
@@ -108,7 +119,7 @@ pub(crate) fn run(
                 done: false,
             };
             for &tile in &owned[r.seat as usize] {
-                agent.push_neighbors(state, tile, 0, 0, state.dist(tile));
+                agent.push_neighbors(state, tile, 0, 0, 0, state.dist(tile));
             }
             agent
         })
@@ -154,18 +165,25 @@ impl Agent {
         }
     }
 
-    fn heuristic(&self, width: usize, tile: usize) -> u64 {
-        match self.target {
-            Some((tx, ty)) => {
-                let (x, y) = (tile % width, tile / width);
-                (x.abs_diff(tx) + y.abs_diff(ty)) as u64 * self.min_cost
-            }
-            None => 0,
-        }
+    /// Straight-line distance from `tile` to the target in `1 / DIST_SCALE` tiles (0 if none).
+    fn target_distance(&self, width: usize, tile: usize) -> i64 {
+        let Some((tx, ty)) = self.target else { return 0 };
+        let dx = (tile % width).abs_diff(tx) as u64 * DIST_SCALE;
+        let dy = (tile / width).abs_diff(ty) as u64 * DIST_SCALE;
+        (dx * dx + dy * dy).isqrt() as i64
     }
 
-    /// Queues the unowned neighbours of `from`, reached with path cost `g` and `pay` so far.
-    fn push_neighbors(&mut self, state: &GameState, from: usize, g: u64, pay: u32, dist: u32) {
+    /// Claim priority of one step of path cost `step` from `from` to `to`:
+    /// `step × (1 + pull × Δ)` in fixed point. Always positive, since `pull <= 90%` and `|Δ| <= 1`.
+    fn weighted_step(&self, width: usize, from: usize, to: usize, step: u32) -> u64 {
+        let delta = self.target_distance(width, to) - self.target_distance(width, from);
+        let factor = FACTOR_ONE + self.pull_pct * delta;
+        u64::from(step) * factor.max(1) as u64
+    }
+
+    /// Queues the unowned neighbours of `from`, reached with weighted cost `w`, path cost `g` and
+    /// `pay` since owned land.
+    fn push_neighbors(&mut self, state: &GameState, from: usize, w: u64, g: u64, pay: u32, dist: u32) {
         let map = state.map();
         let width = map.width();
         let from_terrain = map.terrain(from);
@@ -181,25 +199,25 @@ impl Agent {
             if self.price(state, g, pay).is_none() {
                 continue;
             }
-            let f = g + self.heuristic(width, to);
-            self.heap.push(Reverse((f, to as u32, pay, g, dist.saturating_add(step))));
+            let w = w.saturating_add(self.weighted_step(width, from, to, step));
+            self.heap.push(Reverse((w, to as u32, pay, g, dist.saturating_add(step))));
         }
     }
 
     /// Pops candidates until one tile is claimed or nothing affordable is left.
     fn claim_next(&mut self, state: &mut GameState, events: &mut Vec<Event>) {
-        while let Some(Reverse((_, tile, pay, g, dist))) = self.heap.pop() {
+        while let Some(Reverse((w, tile, pay, g, dist))) = self.heap.pop() {
             let tile = tile as usize;
             if state.owner(tile).is_some() {
                 continue;
             }
             if !state.map().terrain(tile).is_liveable() {
                 // Water: cross it without claiming.
-                if self.water_seen.get(&tile).is_some_and(|&seen| seen <= g) {
+                if self.water_seen.get(&tile).is_some_and(|&seen| seen <= w) {
                     continue;
                 }
-                self.water_seen.insert(tile, g);
-                self.push_neighbors(state, tile, g, pay, dist);
+                self.water_seen.insert(tile, w);
+                self.push_neighbors(state, tile, w, g, pay, dist);
                 continue;
             }
             let Some(price) = self.price(state, g, pay) else {
@@ -213,7 +231,7 @@ impl Agent {
             };
             self.claimed += 1;
             events.push(Event::TileClaimed { seat: self.seat, tile: tile as u32 });
-            self.push_neighbors(state, tile, g, 0, dist);
+            self.push_neighbors(state, tile, w, g, 0, dist);
             return;
         }
         self.done = true;

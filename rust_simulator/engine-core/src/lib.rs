@@ -5,6 +5,7 @@
 //! integer maths only, no iteration over hash maps, no threads, no logging.
 //! See RUST_IMPLEMENTATION.md at the repository root.
 
+pub mod control;
 pub mod cost;
 pub mod error;
 mod expansion;

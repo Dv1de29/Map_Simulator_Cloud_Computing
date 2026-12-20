@@ -4,7 +4,7 @@
 //! 1. **Validate**: finished games and bad seats are errors; per-order limits are rejections.
 //! 2. **Capitals**: `PlaceCapital` orders, in initiative order. Each new capital gets a free
 //!    starting claim that runs in the expansion phase.
-//! 3. **Economy**: every empire collects `rules::income`.
+//! 3. **Economy**: every empire collects `rules::income` (per-tile income scaled by control).
 //! 4. **Build**: `BuildCity` orders, in initiative order, priced by `rules::city_build_cost`.
 //! 5. **Expansion**: all `Expand` orders and starting claims run simultaneously
 //!    (see `expansion.rs`). Budgets are capped by the gold left after building.
@@ -69,9 +69,11 @@ pub fn apply_turn(state: &GameState, orders: &[(Seat, Vec<Order>)]) -> Result<Tu
 
     validate(&state, &by_seat, &mut results);
     let starting_claims = place_capitals(&mut state, &by_seat, &seats_by_initiative, &mut results, &mut events);
+    state.recompute_control(); // income depends on control
     collect_income(&mut state, &mut events);
     build_cities(&mut state, &by_seat, &seats_by_initiative, &mut results, &mut events);
     expand(&mut state, &by_seat, starting_claims, &rank, &mut results, &mut events);
+    state.recompute_control(); // new tiles and cities
     check_victory(&mut state, &mut events);
     state.advance_turn();
 
@@ -310,6 +312,7 @@ mod tests {
     use crate::{
         cost::CostTable,
         map::Map,
+        rules::EconomySnapshot,
         state::{GameSettings, PlayerSetup},
     };
 
@@ -405,24 +408,87 @@ mod tests {
     fn expansion_grows_toward_the_target_and_spends_gold() {
         let state = started("PPPPPPPPP", 4, 0);
         // Turn 1 income: 50 base + 1 tile + 25 capital city = 76 gold.
-        let out = play(&state, vec![(0, vec![Order::Expand { target: 8, budget: 45 }])]);
+        let out = play(&state, vec![(0, vec![Order::Expand { target: 8, budget: 30 }])]);
         assert_eq!(
             result(&out, 0, 0),
-            &Ok(OrderEffect::Expanded { budget: 45, gold_spent: 45, tiles_claimed: 3 })
+            &Ok(OrderEffect::Expanded { budget: 30, gold_spent: 30, tiles_claimed: 2 })
         );
         let expected: Vec<Option<Seat>> =
-            [None, None, None, None, Some(0), Some(0), Some(0), Some(0), None].to_vec();
+            [None, None, None, None, Some(0), Some(0), Some(0), None, None].to_vec();
         assert_eq!(owners(&out.state), expected);
-        assert_eq!(out.state.empire(0).unwrap().treasury, 76 - 45);
-        let claimed: Vec<u32> = out
-            .events
+        assert_eq!(out.state.empire(0).unwrap().treasury, 76 - 30);
+        assert_eq!(claimed_tiles(&out), vec![5, 6]);
+    }
+
+    fn claimed_tiles(out: &TurnOutcome) -> Vec<u32> {
+        out.events
             .iter()
             .filter_map(|e| match e {
                 Event::TileClaimed { tile, .. } => Some(*tile),
                 _ => None,
             })
-            .collect();
-        assert_eq!(claimed, vec![5, 6, 7]);
+            .collect()
+    }
+
+    #[test]
+    fn direction_discount_reaches_three_times_farther_toward_the_target() {
+        // Pull 50%: toward ×0.5, away ×1.5. Eight plain tiles: six toward, two away.
+        let state = started(&"P".repeat(21), 10, 1000);
+        let out = play(&state, vec![(0, vec![Order::Expand { target: 20, budget: 8 * 15 }])]);
+        let owned: Vec<usize> = (0..21).filter(|&t| out.state.owner(t).is_some()).collect();
+        assert_eq!(owned, (8..=16).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn no_pull_grows_evenly() {
+        let mut state = game(&"P".repeat(21), 1, |s| {
+            s.rules.capital_claim_budget = 0;
+            s.rules.expansion_pull_pct = 0;
+        });
+        state = play(&state, vec![(0, vec![Order::PlaceCapital { tile: 10 }])]).state;
+        let out = play(&state, vec![(0, vec![Order::Expand { target: 20, budget: 4 * 15 }])]);
+        let owned: Vec<usize> = (0..21).filter(|&t| out.state.owner(t).is_some()).collect();
+        assert_eq!(owned, (8..=12).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn expansion_shape_does_not_depend_on_cost_scale() {
+        // Same relative costs, one empire's costs and budget ×3: identical claims in the same order.
+        const MAP: &str = "\
+PPPPPPPPPPPPPPP
+PPPFFFPPPPMMPPP
+PPPFFFPPPPMMPPP
+PPPPPPPRRRRRRPP
+PPDDDPPPPPPPPPP
+PPDDDPPPPFFFPPP
+PPPPPPPPPFFFPPP
+PPPPPPPPPPPPPPP";
+        let run = |factor: u32| {
+            let base = CostTable::new(COSTS.as_array().map(|c| c * factor));
+            let mut settings = GameSettings::default_for(1);
+            settings.victory_percent = 100;
+            settings.rules.capital_claim_budget = 0;
+            let setups = [PlayerSetup { color: 0, base_costs: base }];
+            let mut state = GameState::new(Map::parse(MAP, None).unwrap(), settings, &setups, 1).unwrap();
+            state = play(&state, vec![(0, vec![Order::PlaceCapital { tile: 2 * 15 + 1 }])]).state;
+            state.empire_mut(0).treasury = 400 * factor;
+            let out = play(&state, vec![(0, vec![Order::Expand { target: 7 * 15 + 13, budget: 400 * factor }])]);
+            claimed_tiles(&out)
+        };
+        let normal = run(1);
+        assert!(normal.len() > 10, "expected a sizeable expansion, got {normal:?}");
+        assert_eq!(run(3), normal);
+    }
+
+    #[test]
+    fn pull_above_the_maximum_is_rejected() {
+        let mut settings = GameSettings::default_for(1);
+        settings.rules.expansion_pull_pct = 91;
+        let setups = [PlayerSetup { color: 0, base_costs: COSTS }];
+        assert!(matches!(
+            GameState::new(Map::parse("PP", None).unwrap(), settings, &setups, 0),
+            Err(EngineError::InvalidSetup(_))
+        ));
     }
 
     #[test]
@@ -608,6 +674,123 @@ mod tests {
         assert_eq!(result(&out, 0, 0), &Err(Rejection::OutOfBounds));
     }
 
+    // ------------------------------------------------------------- zone of control
+
+    /// A row of 101 plain tiles, all owned by seat 0, capital at tile 0.
+    fn long_empire(tweak: impl FnOnce(&mut GameSettings)) -> GameState {
+        let mut state = game(&"P".repeat(101), 2, tweak);
+        for tile in 0..101 {
+            state.set_owner(tile, Some(0), 0);
+        }
+        let capital = state.add_city(0, 0, 1);
+        state.empire_mut(0).capital_city = Some(capital);
+        state.recompute_control();
+        state
+    }
+
+    #[test]
+    fn control_falls_off_from_the_capital() {
+        let state = long_empire(|_| {});
+        // Defaults: 100 at the capital, 0 at 60 tiles, minimum 10.
+        assert_eq!(state.control(0), 100);
+        assert_eq!(state.control(30), 50);
+        assert_eq!(state.control(54), 10);
+        assert_eq!(state.control(100), 10);
+        assert!((1..60).all(|t| state.control(t) <= state.control(t - 1)));
+    }
+
+    #[test]
+    fn cities_add_control_on_their_own_tiles_only() {
+        let mut state = long_empire(|_| {});
+        // Seat 1 owns tiles 95..=100 with a city at 98 but no capital.
+        for tile in 95..=100 {
+            state.set_owner(tile, Some(1), 0);
+        }
+        state.add_city(98, 1, 1);
+        // Seat 0 city at 80: +50 at 80, +25 at 70/90, nothing at 100+.
+        state.add_city(80, 0, 1);
+        state.recompute_control();
+
+        assert_eq!(state.control(80), 50);
+        assert_eq!(state.control(70), 25);
+        assert_eq!(state.control(94), 15); // 50 × 6/20
+        // Seat 1's city works for seat 1 even without a capital; seat 0's city doesn't reach it.
+        assert_eq!(state.control(98), 50);
+        assert_eq!(state.control(100), 45);
+        // Capped at 100 near the capital.
+        state.add_city(2, 0, 1);
+        state.recompute_control();
+        assert_eq!(state.control(2), 100);
+    }
+
+    #[test]
+    fn neutral_tiles_have_no_control() {
+        let state = started("PPPP", 0, 0);
+        assert_eq!(state.control(0), 100);
+        assert_eq!(state.control(3), 0);
+    }
+
+    #[test]
+    fn low_control_land_pays_less() {
+        // Two 20-tile empires on the same row: one hugging the capital, one 80 tiles away.
+        let full = long_empire(|_| {});
+        let mut close = full.clone();
+        let mut far = full.clone();
+        for tile in 21..101 {
+            close.set_owner(tile, None, 0);
+        }
+        for tile in 1..81 {
+            far.set_owner(tile, None, 0);
+        }
+        close.recompute_control();
+        far.recompute_control();
+
+        let snap = |s: &GameState| EconomySnapshot::collect(s)[0].clone();
+        let (close_snap, far_snap) = (snap(&close), snap(&far));
+        assert_eq!(close_snap.land_tiles, far_snap.land_tiles);
+        assert!(close_snap.land_control > far_snap.land_control);
+        let rules = &full.settings().rules;
+        assert!(rules::income(rules, &close_snap) > rules::income(rules, &far_snap));
+    }
+
+    #[test]
+    fn control_grid_takes_the_median_of_owned_tiles() {
+        use crate::control::{EMPTY_CELL, control_grid};
+        // Row of 101 tiles, capital at 0. Cells of 10 tiles: 11 columns, 1 row.
+        let mut state = long_empire(|_| {});
+        for tile in 95..101 {
+            state.set_owner(tile, None, 0);
+        }
+        state.recompute_control();
+        let grid = control_grid(&state, 10);
+        assert_eq!(grid.len(), 11);
+        // Cell 0 = tiles 0..10: controls 100, 98, 96, 95, 93, 91, 90, 88, 86, 85 → lower median 93.
+        let mut cell0: Vec<u8> = (0..10).map(|t| state.control(t)).collect();
+        cell0.sort_unstable();
+        assert_eq!(grid[0], cell0[4]);
+        // Cell 9 = tiles 90..100, only 90..95 owned (all at the minimum 10).
+        assert_eq!(grid[9], 10);
+        // Cell 10 = tile 100 only, which is neutral.
+        assert_eq!(grid[10], EMPTY_CELL);
+        // Cell size larger than the map: one cell.
+        assert_eq!(control_grid(&state, 500).len(), 1);
+    }
+
+    #[test]
+    fn control_is_rebuilt_after_load_and_each_turn() {
+        let mut state = long_empire(|_| {});
+        let loaded = GameState::from_bytes(&state.to_bytes()).unwrap();
+        assert_eq!(loaded.control_map(), state.control_map());
+
+        // A city built this turn raises control around it by the end of the turn.
+        assert_eq!(state.control(90), 10); // beyond the capital's range: the minimum
+        state.empire_mut(0).treasury = 1000;
+        let out = play(&state, vec![(0, vec![Order::BuildCity { tile: 90 }])]);
+        assert!(result(&out, 0, 0).is_ok());
+        // The capital adds nothing this far out; the minimum is a floor, not a bonus.
+        assert_eq!(out.state.control(90), 50);
+    }
+
     // ------------------------------------------------------------- scripted game (golden)
 
     const GOLDEN_MAP: &str = "\
@@ -673,7 +856,7 @@ PPPPDDDRRRPPPPPP";
         assert_eq!(golden_game().0.state_hash(), GOLDEN_GAME_HASH);
     }
 
-    const GOLDEN_GAME_HASH: u64 = 3176392540683015493;
+    const GOLDEN_GAME_HASH: u64 = 10734163820826832404;
 
 
     #[test]
