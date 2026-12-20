@@ -36,6 +36,7 @@ interface SetupForm {
     costs: SettingsValue;
     victoryPercent: number;
     startingTreasury: number;
+    startingArmy: number;
 }
 
 function GameScreen() {
@@ -47,7 +48,7 @@ function GameScreen() {
     const [revision, setRevision] = useState(0);
     const [setup, setSetup] = useState<SetupForm>({
         map: 'europe', name: 'My Empire', color: '#E0442B', costs: INITIAL_SETTINGS,
-        victoryPercent: 40, startingTreasury: 100,
+        victoryPercent: 40, startingTreasury: 100, startingArmy: 50,
     });
     const [empireName, setEmpireName] = useState('My Empire');
     const [loading, setLoading] = useState(false);
@@ -90,6 +91,8 @@ function GameScreen() {
     const hasCapital = me?.capitalTile != null;
     // Gold usable this turn: income is collected before orders are paid for.
     const available = me ? me.treasury + me.income : 0;
+    // Army usable this turn: raised (up to the cap) before expansion.
+    const armyAvailable = me ? Math.min(me.army + me.armyIncome, me.armyCap) : 0;
     const cityCost = info?.rules.rules.city_cost ?? 0;
     const cityGold = queue.filter(o => 'BuildCity' in o).length * cityCost;
     const expandMax = Math.max(0, available - cityGold);
@@ -163,6 +166,7 @@ function GameScreen() {
                 players: [{ color: hexToColorInt(setup.color) >>> 0, costs: Array.from(formatSettings(setup.costs)) }],
                 victoryPercent: setup.victoryPercent,
                 startingTreasury: setup.startingTreasury,
+                startingArmy: setup.startingArmy,
                 seed: Math.floor(Math.random() * 2 ** 31),
             };
             setEmpireName(setup.name || 'My Empire');
@@ -273,6 +277,8 @@ function GameScreen() {
                             onChange={v => setSetup({ ...setup, victoryPercent: v })} />
                         <Slider label="Starting gold" value={setup.startingTreasury} min={0} max={5000} step={50}
                             onChange={v => setSetup({ ...setup, startingTreasury: v })} />
+                        <Slider label="Starting army" value={setup.startingArmy} min={0} max={1000} step={10}
+                            onChange={v => setSetup({ ...setup, startingArmy: v })} />
                     </div>
                     <p className="hint">Single player for now: computer opponents come later.</p>
 
@@ -304,6 +310,8 @@ function GameScreen() {
                         <span>Turn</span><b>{info.turn}</b>
                         <span>Gold</span><b>{me.treasury}</b>
                         <span>Income</span><b>+{me.income}</b>
+                        <span>Army</span><b>{me.army} / {me.armyCap}</b>
+                        <span>Army / turn</span><b>+{me.armyIncome}</b>
                         <span>Land</span><b>{me.landShare}% / {info.rules.victoryPercent}%</b>
                         <span>Tiles</span><b>{me.landTiles}</b>
                         <span>Cities</span><b>{me.cities}</b>
@@ -348,6 +356,7 @@ function GameScreen() {
                         )}
                         <div className="gold-line">
                             Available this turn: <b>{available}</b> · queued: <b>{reserved}</b> · left: <b>{remaining}</b>
+                            <br />Army this turn: <b>{armyAvailable}</b> (expansion uses as much as it needs)
                         </div>
 
                         <ul className="queue">
@@ -400,7 +409,10 @@ function GameScreen() {
                     <div className="report">
                         <h3>Turn {lastTurn.result.turn - 1} results</h3>
                         {lastTurn.result.events.map((e, i) => 'Income' in e && e.Income.seat === PLAYER_SEAT
-                            ? <div key={`e${i}`} className="ok">Income: +{e.Income.amount} gold</div> : null)}
+                            ? <div key={`e${i}`} className="ok">
+                                Income: +{e.Income.amount} gold, +{e.Income.army} army
+                                {e.Income.army_lost > 0 && <span className="bad"> ({e.Income.army_lost} lost: army cap)</span>}
+                            </div> : null)}
                         {lastTurn.result.reports.filter(r => r.seat === PLAYER_SEAT).map(r => {
                             const status = describeResult(r);
                             return (

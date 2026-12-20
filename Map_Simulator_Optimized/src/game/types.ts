@@ -20,6 +20,7 @@ export type Rejection =
     | 'NoCapital'
     | 'AlreadyHasCapital'
     | 'NotEnoughGold'
+    | 'NoArmy'
     | 'ZeroBudget'
     | { NotBorderTile: { tile: number } }
     | 'BadBorderSize'
@@ -32,7 +33,7 @@ export type OrderEffect =
     | { CapitalPlaced: { city: number } }
     | { CityBuilt: { city: number; gold_spent: number } }
     | { BorderSet: { stance: Stance; tiles: number } }
-    | { Expanded: { budget: number; gold_spent: number; tiles_claimed: number } };
+    | { Expanded: { budget: number; gold_spent: number; army_spent: number; tiles_claimed: number } };
 
 export interface OrderReport {
     seat: number;
@@ -41,7 +42,7 @@ export interface OrderReport {
 }
 
 export type GameEvent =
-    | { Income: { seat: number; amount: number } }
+    | { Income: { seat: number; amount: number; army: number; army_lost: number } }
     | { CapitalPlaced: { seat: number; tile: number; city: number } }
     | { CityBuilt: { seat: number; tile: number; city: number } }
     | { Victory: { seats: number[] } };
@@ -64,6 +65,11 @@ export interface EmpireInfo {
     color: number;
     treasury: number;
     income: number;
+    army: number;
+    /** Army raised next turn, before the cap. */
+    armyIncome: number;
+    /** Most army the empire can hold with its current territory. */
+    armyCap: number;
     landTiles: number;
     landShare: number;
     /** Average zone of control (0–100) over owned land. */
@@ -106,6 +112,13 @@ export interface RulesInfo {
         city_control: number;
         city_control_range: number;
         min_control: number;
+        army_base_income: number;
+        army_tile_income_per_100: number;
+        army_city_income: number;
+        expansion_army_pct: number;
+        army_cap_base: number;
+        army_cap_per_100_tiles: number;
+        army_cap_per_city_level: number;
     };
 }
 
@@ -113,5 +126,6 @@ export interface GameSetup {
     players: { color: number; costs: number[] }[];
     victoryPercent?: number;
     startingTreasury?: number;
+    startingArmy?: number;
     seed?: number;
 }

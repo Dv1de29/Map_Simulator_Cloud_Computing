@@ -6,7 +6,8 @@
 //!    starting claim that runs in the expansion phase.
 //! 3. **Borders**: `SetBorder` orders are checked against each empire's border; the Attack parts
 //!    are what `Expand` grows from. Defend and Hold are accepted but have no effect yet (TODO).
-//! 4. **Economy**: every empire collects `rules::income` (per-tile income scaled by control).
+//! 4. **Economy**: every empire collects `rules::income` gold and `rules::army_income` army
+//!    (per-tile parts scaled by control); army above `rules::army_cap` is lost.
 //! 5. **Build**: `BuildCity` orders, in initiative order, priced by `rules::city_build_cost`.
 //! 6. **Expansion**: each empire's `Expand` (one per turn) and the starting claims run
 //!    simultaneously (see `expansion.rs`). Budgets are capped by the gold left after building.
@@ -195,11 +196,17 @@ fn collect_income(state: &mut GameState, events: &mut Vec<Event>) {
         if state.empires()[seat].eliminated {
             continue;
         }
-        let amount = rules::income(&state.settings().rules, snapshot);
-        if amount > 0 {
+        let rules = &state.settings().rules;
+        let amount = rules::income(rules, snapshot);
+        let army = rules::army_income(rules, snapshot);
+        let cap = rules::army_cap(rules, snapshot);
+        if amount > 0 || army > 0 {
             let empire = state.empire_mut(seat as Seat);
             empire.treasury = empire.treasury.saturating_add(amount);
-            events.push(Event::Income { seat: seat as Seat, amount });
+            let raised = empire.army.saturating_add(army);
+            empire.army = raised.min(cap);
+            let army_lost = raised - empire.army;
+            events.push(Event::Income { seat: seat as Seat, amount, army, army_lost });
         }
     }
 }
@@ -248,6 +255,7 @@ fn expand(
 
     for (seat, list) in by_seat.iter().enumerate() {
         let available = state.empires()[seat].treasury;
+        let army = state.empires()[seat].army;
         let mut expanded = false;
         for (index, order) in list.iter().enumerate() {
             let Order::Expand { budget } = *order else { continue };
@@ -262,6 +270,8 @@ fn expand(
                 Some(Rejection::ZeroBudget)
             } else if available == 0 {
                 Some(Rejection::NotEnoughGold)
+            } else if army == 0 {
+                Some(Rejection::NoArmy)
             } else {
                 None
             };
@@ -273,7 +283,7 @@ fn expand(
             requests.push(Request {
                 seat: seat as Seat,
                 from: attack_borders[seat].clone(),
-                limit: Limit::Gold(budget.min(available)),
+                limit: Limit::Spend { gold: budget.min(available), army },
             });
             origins.push((seat, index));
         }
@@ -282,13 +292,17 @@ fn expand(
     let outcomes = expansion::run(state, &requests, rank, events);
 
     for (k, &(seat, index)) in origins.iter().enumerate() {
-        let Limit::Gold(budget) = requests[first_order + k].limit else { unreachable!() };
+        let Limit::Spend { gold: budget, .. } = requests[first_order + k].limit else {
+            unreachable!()
+        };
         let outcome = outcomes[first_order + k];
         let empire = state.empire_mut(seat as Seat);
         empire.treasury -= outcome.spent; // spent <= budget <= treasury reserved above
+        empire.army -= outcome.army_spent; // army_spent <= army reserved above
         results[seat][index] = Some(Ok(OrderEffect::Expanded {
             budget,
             gold_spent: outcome.spent,
+            army_spent: outcome.army_spent,
             tiles_claimed: outcome.claimed,
         }));
     }
@@ -351,7 +365,7 @@ mod tests {
         border::border_tiles,
         cost::CostTable,
         map::Map,
-        rules::EconomySnapshot,
+        rules::{EconomySnapshot, Rules},
         state::{GameSettings, PlayerSetup},
     };
 
@@ -459,7 +473,7 @@ mod tests {
         assert_eq!(result(&out, 0, 0), &Ok(OrderEffect::BorderSet { stance: Stance::Attack, tiles: 1 }));
         assert_eq!(
             result(&out, 0, 1),
-            &Ok(OrderEffect::Expanded { budget: 30, gold_spent: 30, tiles_claimed: 2 })
+            &Ok(OrderEffect::Expanded { budget: 30, gold_spent: 30, army_spent: 4, tiles_claimed: 2 })
         );
         // Both neighbours cost 15; ties go to the lower tile index.
         let expected: Vec<Option<Seat>> =
@@ -494,7 +508,7 @@ mod tests {
         let state = started("WPPPW", 2, 1000);
         let out = play(&state, vec![(0, attack(&[2], 5000))]);
         // Two land tiles; water is crossed but leads nowhere.
-        assert_eq!(result(&out, 0, 1), &Ok(OrderEffect::Expanded { budget: 1076, gold_spent: 30, tiles_claimed: 2 }));
+        assert_eq!(result(&out, 0, 1), &Ok(OrderEffect::Expanded { budget: 1076, gold_spent: 30, army_spent: 4, tiles_claimed: 2 }));
     }
 
     #[test]
@@ -567,6 +581,7 @@ PPPPPPPPPPPPPPP";
             let mut state = GameState::new(Map::parse(MAP, None).unwrap(), settings, &setups, 1).unwrap();
             state = play(&state, vec![(0, vec![Order::PlaceCapital { tile: 2 * 15 + 1 }])]).state;
             state.empire_mut(0).treasury = 400 * factor;
+            state.empire_mut(0).army = 1_000_000; // gold is the limit here, not army
             let out = play(&state, vec![(0, attack(&[2 * 15 + 1], 400 * factor))]);
             claimed_tiles(&out)
         };
@@ -582,9 +597,86 @@ PPPPPPPPPPPPPPP";
         // 76 gold after income: five plain tiles (75).
         assert_eq!(
             result(&out, 0, 1),
-            &Ok(OrderEffect::Expanded { budget: 76, gold_spent: 75, tiles_claimed: 5 })
+            &Ok(OrderEffect::Expanded { budget: 76, gold_spent: 75, army_spent: 10, tiles_claimed: 5 })
         );
         assert_eq!(out.state.empire(0).unwrap().treasury, 1);
+    }
+
+    #[test]
+    fn army_is_raised_like_gold_and_capped_by_territory() {
+        // One owned tile after the start claim at control 100.
+        let state = started("PPPPP", 2, 0);
+        let army = state.empire(0).unwrap().army;
+        let out = play(&state, vec![]);
+        // 10 base + 0 (1 tile × 0.5, rounded down) + 10 capital city = 20.
+        let income = out.events.iter().find_map(|e| match e {
+            Event::Income { seat: 0, army, army_lost, .. } => Some((*army, *army_lost)),
+            _ => None,
+        });
+        assert_eq!(income, Some((20, 0)));
+        assert_eq!(out.state.empire(0).unwrap().army, army + 20);
+
+        // Cap: 100 base + 2 (1 tile) + 50 (one city level) = 152; the surplus is lost.
+        let mut full = state.clone();
+        full.empire_mut(0).army = 150;
+        let out = play(&full, vec![]);
+        assert_eq!(out.state.empire(0).unwrap().army, 152);
+        assert!(out.events.contains(&Event::Income { seat: 0, amount: 76, army: 20, army_lost: 18 }));
+    }
+
+    #[test]
+    fn army_income_is_scaled_by_control() {
+        let rules = Rules::default();
+        let full = EconomySnapshot { has_capital: true, land_tiles: 200, land_control: 200 * 100, ..Default::default() };
+        let half = EconomySnapshot { land_control: 200 * 50, ..full.clone() };
+        assert_eq!(rules::army_income(&rules, &full), 10 + 100);
+        assert_eq!(rules::army_income(&rules, &half), 10 + 50);
+        // The cap counts tiles, not control.
+        assert_eq!(rules::army_cap(&rules, &full), rules::army_cap(&rules, &half));
+    }
+
+    /// Like `started`, with army rules changed and the army set to `army` after the capital.
+    fn started_with_army(map: &str, tile: u32, treasury: u32, army: u32, tweak: impl FnOnce(&mut Rules)) -> GameState {
+        let mut state = game(map, 1, |s| {
+            s.rules.capital_claim_budget = 0;
+            tweak(&mut s.rules);
+        });
+        state = play(&state, vec![(0, vec![Order::PlaceCapital { tile }])]).state;
+        state.empire_mut(0).treasury = treasury;
+        state.empire_mut(0).army = army;
+        state
+    }
+
+    #[test]
+    fn expansion_needs_army() {
+        let state = started_with_army("PPPPPPPPP", 4, 1000, 0, |r| {
+            r.army_base_income = 0;
+            r.army_city_income = 0;
+        });
+        let out = play(&state, vec![(0, attack(&[4], 500))]);
+        assert_eq!(result(&out, 0, 1), &Err(Rejection::NoArmy));
+    }
+
+    #[test]
+    fn expansion_stops_when_the_army_runs_out() {
+        // Only the capital city's 10 army this turn: five plain tiles at 2 army each, even though
+        // there's gold for all eight.
+        let state = started_with_army("PPPPPPPPP", 4, 1000, 0, |r| r.army_base_income = 0);
+        let out = play(&state, vec![(0, attack(&[4], 500))]);
+        assert_eq!(
+            result(&out, 0, 1),
+            &Ok(OrderEffect::Expanded { budget: 500, gold_spent: 75, army_spent: 10, tiles_claimed: 5 })
+        );
+        assert_eq!(out.state.empire(0).unwrap().army, 0);
+        assert_eq!(out.state.empire(0).unwrap().treasury, 1076 - 75);
+    }
+
+    #[test]
+    fn army_price_follows_the_path_cost() {
+        let rules = Rules::default();
+        assert_eq!(rules::expansion_army_price(&rules, 15), 2); // plain: 1.5 rounded up
+        assert_eq!(rules::expansion_army_price(&rules, 100), 10); // mountain
+        assert_eq!(rules::expansion_army_price(&rules, 0), 0);
     }
 
     #[test]
@@ -938,7 +1030,7 @@ PPPPDDDRRRPPPPPP";
         assert_eq!(golden_game().0.state_hash(), GOLDEN_GAME_HASH);
     }
 
-    const GOLDEN_GAME_HASH: u64 = 505587732165853082;
+    const GOLDEN_GAME_HASH: u64 = 15721371391997484270;
 
 
     #[test]

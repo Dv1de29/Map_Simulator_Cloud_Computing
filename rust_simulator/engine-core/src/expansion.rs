@@ -14,15 +14,16 @@
 //! Water is crossed but never claimed: the cost of crossing is paid when the next land tile is
 //! claimed. Only neutral tiles are claimed (conquest comes with war).
 //!
-//! How much a claim costs in gold is decided by `rules::expansion_price`. A new capital's
-//! starting claim is free and limited by path cost instead (`Limit::Radius`).
+//! A claim costs gold (`rules::expansion_price`) **and** army (`rules::expansion_army_price`),
+//! both from the path cost; an `Expand` stops when either runs out. A new capital's starting
+//! claim is free and limited by path cost instead (`Limit::Radius`).
 
 use std::{cmp::Reverse, collections::BinaryHeap, collections::BTreeMap};
 
 use crate::{
     cost::{CostTable, step_cost},
     order::Event,
-    rules::expansion_price,
+    rules::{expansion_army_price, expansion_price},
     state::{GameState, Seat},
 };
 
@@ -38,8 +39,9 @@ pub(crate) struct Request {
 /// How far a request may go.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Limit {
-    /// Spend up to this much gold; each claim is priced by `rules::expansion_price`.
-    Gold(u32),
+    /// Spend up to this much gold and army; each claim is priced by `rules::expansion_price`
+    /// and `rules::expansion_army_price`.
+    Spend { gold: u32, army: u32 },
     /// Claim every reachable tile within this path cost, for free (a new capital's start area).
     Radius(u32),
 }
@@ -47,6 +49,7 @@ pub(crate) enum Limit {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Outcome {
     pub spent: u32,
+    pub army_spent: u32,
     pub claimed: u32,
 }
 
@@ -60,6 +63,7 @@ struct Agent {
     limit: Limit,
     costs: CostTable,
     spent: u32,
+    army_spent: u32,
     /// Ordering key between agents: gold spent, or for radius claims the path cost reached.
     progress: u64,
     claimed: u32,
@@ -87,6 +91,7 @@ pub(crate) fn run(
                 limit: r.limit,
                 costs,
                 spent: 0,
+                army_spent: 0,
                 progress: 0,
                 claimed: 0,
                 heap: BinaryHeap::new(),
@@ -104,7 +109,10 @@ pub(crate) fn run(
         agents[i].claim_next(state, events);
     }
 
-    agents.iter().map(|a| Outcome { spent: a.spent, claimed: a.claimed }).collect()
+    agents
+        .iter()
+        .map(|a| Outcome { spent: a.spent, army_spent: a.army_spent, claimed: a.claimed })
+        .collect()
 }
 
 /// The agent that acts next: least progress, then initiative, then submission order.
@@ -118,15 +126,16 @@ fn next_agent(agents: &[Agent], rank: &[u32]) -> Option<usize> {
 }
 
 impl Agent {
-    /// Gold to claim a tile reached with `pay` path cost since owned land, or `None` if this
-    /// agent can't afford it / it's out of range.
-    fn price(&self, state: &GameState, g: u64, pay: u32) -> Option<u32> {
+    /// `(gold, army)` to claim a tile reached with `pay` path cost since owned land, or `None`
+    /// if this agent can't afford it / it's out of range.
+    fn price(&self, state: &GameState, g: u64, pay: u32) -> Option<(u32, u32)> {
         match self.limit {
-            Limit::Gold(budget) => {
-                let price = expansion_price(&state.settings().rules, pay);
-                (price <= budget - self.spent).then_some(price)
+            Limit::Spend { gold, army } => {
+                let rules = &state.settings().rules;
+                let price = (expansion_price(rules, pay), expansion_army_price(rules, pay));
+                (price.0 <= gold - self.spent && price.1 <= army - self.army_spent).then_some(price)
             }
-            Limit::Radius(radius) => (g <= u64::from(radius)).then_some(0),
+            Limit::Radius(radius) => (g <= u64::from(radius)).then_some((0, 0)),
         }
     }
 
@@ -167,13 +176,14 @@ impl Agent {
                 self.push_neighbors(state, tile, g, pay, dist);
                 continue;
             }
-            let Some(price) = self.price(state, g, pay) else {
+            let Some((price, army)) = self.price(state, g, pay) else {
                 continue;
             };
             state.set_owner(tile, Some(self.seat), dist);
             self.spent += price;
+            self.army_spent += army;
             self.progress = match self.limit {
-                Limit::Gold(_) => u64::from(self.spent),
+                Limit::Spend { .. } => u64::from(self.spent),
                 Limit::Radius(_) => g,
             };
             self.claimed += 1;

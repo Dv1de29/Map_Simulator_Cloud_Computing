@@ -24,7 +24,7 @@ pub type AllianceId = u8;
 pub const MAX_PLAYERS: usize = 8;
 
 /// Prefix byte of `to_bytes`. Bump it whenever the serialized layout changes.
-pub const STATE_FORMAT_VERSION: u8 = 7;
+pub const STATE_FORMAT_VERSION: u8 = 8;
 
 /// Game rules chosen in the lobby; locked once the game starts.
 /// Lobby-only values (turn duration, max players) live on the server, not here.
@@ -43,6 +43,7 @@ pub struct GameSettings {
     /// Captured city weight (in %) at which an empire is eliminated. Rule details TBD.
     pub capture_threshold: u32,
     pub starting_treasury: u32,
+    pub starting_army: u32,
     /// Economy numbers (income, prices). See `rules.rs`.
     pub rules: Rules,
 }
@@ -60,6 +61,7 @@ impl GameSettings {
             max_alliance_size: (players / 2).max(2) as u8,
             capture_threshold: 100,
             starting_treasury: 100,
+            starting_army: 50,
             rules: Rules::default(),
         }
     }
@@ -96,6 +98,8 @@ pub struct Empire {
     #[serde(skip)]
     effective_costs: CostTable,
     pub treasury: u32,
+    /// Army available for expansion (and, later, war). Capped by `rules::army_cap`.
+    pub army: u32,
     pub capital_city: Option<CityId>,
     /// Sum of capture weights (%) of cities lost to enemies.
     pub captured_total: u32,
@@ -187,6 +191,7 @@ impl GameState {
                 modifiers: Vec::new(),
                 effective_costs: p.base_costs,
                 treasury: settings.starting_treasury,
+                army: settings.starting_army,
                 capital_city: None,
                 captured_total: 0,
                 eliminated: false,
@@ -602,7 +607,7 @@ mod tests {
         assert_eq!(sample_state().state_hash(), GOLDEN_HASH);
     }
 
-    const GOLDEN_HASH: u64 = 3378851533453305238;
+    const GOLDEN_HASH: u64 = 1930256326331220105;
 
     #[test]
     fn from_bytes_rejects_bad_input() {

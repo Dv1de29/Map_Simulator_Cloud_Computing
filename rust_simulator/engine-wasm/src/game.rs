@@ -21,6 +21,7 @@ struct SetupJson {
     players: Vec<PlayerJson>,
     victory_percent: Option<u8>,
     starting_treasury: Option<u32>,
+    starting_army: Option<u32>,
     rules: Option<Rules>,
     seed: Option<u64>,
 }
@@ -53,6 +54,11 @@ struct EmpireJson {
     treasury: u32,
     /// Gold this empire would earn if a turn were resolved now.
     income: u32,
+    army: u32,
+    /// Army this empire would raise if a turn were resolved now (before the cap).
+    army_income: u32,
+    /// Most army it can hold with its current territory.
+    army_cap: u32,
     land_tiles: u64,
     land_share: u32,
     /// Average control (0–100) over owned land tiles.
@@ -130,6 +136,9 @@ impl Game {
         }
         if let Some(v) = setup.starting_treasury {
             settings.starting_treasury = v;
+        }
+        if let Some(v) = setup.starting_army {
+            settings.starting_army = v;
         }
         if let Some(r) = setup.rules {
             settings.rules = r;
@@ -256,6 +265,9 @@ impl Game {
                     color: e.color,
                     treasury: e.treasury,
                     income: if e.eliminated { 0 } else { rules::income(rules, s) },
+                    army: e.army,
+                    army_income: if e.eliminated { 0 } else { rules::army_income(rules, s) },
+                    army_cap: rules::army_cap(rules, s),
                     land_tiles: s.land_tiles,
                     land_share: land_share(&self.state, &[e.seat]),
                     avg_control: s.land_control.checked_div(s.land_tiles).unwrap_or(0) as u32,

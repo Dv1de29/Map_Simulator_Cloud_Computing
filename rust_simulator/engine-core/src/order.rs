@@ -46,6 +46,8 @@ pub enum Rejection {
     NoCapital,
     AlreadyHasCapital,
     NotEnoughGold,
+    /// Expanding needs at least some army.
+    NoArmy,
     ZeroBudget,
     /// A `SetBorder` tile isn't one of your border tiles.
     NotBorderTile { tile: u32 },
@@ -66,7 +68,7 @@ pub enum OrderEffect {
     CityBuilt { city: CityId, gold_spent: u32 },
     BorderSet { stance: Stance, tiles: u32 },
     /// `budget` is what was available after earlier orders; `gold_spent <= budget`.
-    Expanded { budget: u32, gold_spent: u32, tiles_claimed: u32 },
+    Expanded { budget: u32, gold_spent: u32, army_spent: u32, tiles_claimed: u32 },
 }
 
 /// The result of one submitted order, identified by seat and position in that seat's list.
@@ -81,7 +83,8 @@ pub struct OrderReport {
 /// to animate the turn (e.g. tiles appear in claim order).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Event {
-    Income { seat: Seat, amount: u32 },
+    /// Gold and army collected. `army_lost` is army above the cap, discarded.
+    Income { seat: Seat, amount: u32, army: u32, army_lost: u32 },
     CapitalPlaced { seat: Seat, tile: u32, city: CityId },
     CityBuilt { seat: Seat, tile: u32, city: CityId },
     TileClaimed { seat: Seat, tile: u32 },

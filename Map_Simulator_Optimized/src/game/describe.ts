@@ -19,6 +19,7 @@ const REJECTION_TEXT: Record<string, string> = {
     NoCapital: 'place your capital first',
     AlreadyHasCapital: 'you already have a capital',
     NotEnoughGold: 'not enough gold',
+    NoArmy: 'no army to expand with',
     ZeroBudget: 'budget is zero',
     BadBorderSize: 'border part is empty or too long',
     NoAttackBorder: 'no Attack border part this turn',
@@ -44,7 +45,7 @@ export function describeResult(report: OrderReport): { ok: boolean; text: string
         return { ok: true, text: stance === 'Attack' ? `${tiles} tiles to attack from` : `${stance}: no effect yet` };
     }
     const e = effect.Expanded;
-    return { ok: true, text: `Claimed ${e.tiles_claimed} tiles for ${e.gold_spent} of ${e.budget} gold` };
+    return { ok: true, text: `Claimed ${e.tiles_claimed} tiles for ${e.gold_spent} of ${e.budget} gold and ${e.army_spent} army` };
 }
 
 export function describeTile(tile: TileInfo): string {

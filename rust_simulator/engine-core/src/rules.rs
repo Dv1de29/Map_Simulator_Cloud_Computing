@@ -4,6 +4,8 @@
 //! module:
 //! - [`income`]: how much gold an empire earns this turn, from an [`EconomySnapshot`].
 //! - [`expansion_price`]: how much gold claiming a tile costs, from its path cost.
+//! - [`army_income`], [`army_cap`], [`expansion_army_price`]: the army, which is earned like gold
+//!   (per-tile part scaled by control), capped by territory, and spent when expanding.
 //! - [`city_build_cost`]: whether a city may be built on a tile, and its price.
 //! - [`can_place_capital`]: whether a capital may be placed on a tile.
 //! - [`capital_control`], [`city_control`], [`clamp_control`]: the zone of control (see
@@ -48,6 +50,20 @@ pub struct Rules {
     pub city_control_range: u32,
     /// Lowest control of any owned tile, however remote.
     pub min_control: u32,
+    /// Army every empire with a capital raises each turn.
+    pub army_base_income: u32,
+    /// Army per 100 fully controlled land tiles each turn (scaled by control, like gold).
+    pub army_tile_income_per_100: u32,
+    /// Army per city level each turn.
+    pub army_city_income: u32,
+    /// Army per 100 points of path cost when expanding, rounded up (10 = a plain tile at cost 15
+    /// takes 2 army).
+    pub expansion_army_pct: u32,
+    /// Army cap: a flat part, plus per 100 owned land tiles, plus per city level. Army above
+    /// the cap is lost when the turn's army is raised.
+    pub army_cap_base: u32,
+    pub army_cap_per_100_tiles: u32,
+    pub army_cap_per_city_level: u32,
 }
 
 impl Rules {
@@ -77,6 +93,13 @@ impl Default for Rules {
             city_control: 50,
             city_control_range: 20,
             min_control: 10,
+            army_base_income: 10,
+            army_tile_income_per_100: 50,
+            army_city_income: 10,
+            expansion_army_pct: 10,
+            army_cap_base: 100,
+            army_cap_per_100_tiles: 200,
+            army_cap_per_city_level: 50,
         }
     }
 }
@@ -139,6 +162,33 @@ pub fn income(rules: &Rules, s: &EconomySnapshot) -> u32 {
         + s.resource_control * u64::from(rules.resource_income_pct) / (100 * 100)
         + s.city_levels * u64::from(rules.city_income);
     total.min(u64::from(u32::MAX)) as u32
+}
+
+/// Army raised this turn. Empires without a capital raise nothing. The per-tile part is scaled by
+/// each tile's control, exactly like gold income; base and city army are not.
+pub fn army_income(rules: &Rules, s: &EconomySnapshot) -> u32 {
+    if !s.has_capital {
+        return 0;
+    }
+    let total = u64::from(rules.army_base_income)
+        + s.land_control * u64::from(rules.army_tile_income_per_100) / (100 * 100)
+        + s.city_levels * u64::from(rules.army_city_income);
+    total.min(u64::from(u32::MAX)) as u32
+}
+
+/// Most army an empire can hold, from its territory.
+pub fn army_cap(rules: &Rules, s: &EconomySnapshot) -> u32 {
+    let total = u64::from(rules.army_cap_base)
+        + s.land_tiles * u64::from(rules.army_cap_per_100_tiles) / 100
+        + s.city_levels * u64::from(rules.army_cap_per_city_level);
+    total.min(u64::from(u32::MAX)) as u32
+}
+
+/// Army to claim a tile reached with `path_cost`, rounded up so every claim costs some army
+/// (unless `expansion_army_pct` is 0).
+pub fn expansion_army_price(rules: &Rules, path_cost: u32) -> u32 {
+    let price = (u64::from(path_cost) * u64::from(rules.expansion_army_pct)).div_ceil(100);
+    price.min(u64::from(u32::MAX)) as u32
 }
 
 /// Gold to claim a tile reached with `path_cost` (summed step costs since owned territory).

@@ -209,7 +209,7 @@ City.captureWeight   = integer %       // derived from size/level, rule TBD
 - **Outside vision:** nothing beyond terrain. As an optional extra, clients can keep "last seen" information locally.
 - **Allied vision:** if the `alliedVision` setting is on, allies see each other's visible tiles.
 - **Public empire info:** name, colour, player name, turn-ready status, map share (%), diplomatic relations.
-- **Private empire info:** treasury, orders, base costs and modifiers (unless `revealModifiers` is on), pending proposals (only the two parties see them), cities outside your vision.
+- **Private empire info:** treasury, army, orders, base costs and modifiers (unless `revealModifiers` is on), pending proposals (only the two parties see them), cities outside your vision.
 
 The server produces one **view** per player per turn, consisting of visible events plus a diff of the visible tiles. The client never receives the full state. Before the game ends, a spectator or replay mode would need the full log, which only the server holds.
 
