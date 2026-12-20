@@ -1,5 +1,7 @@
+use serde::{Deserialize, Serialize};
+
 /// A map tile's terrain. The discriminant doubles as the index into cost tables.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[repr(u8)]
 pub enum Terrain {
     Unknown = 0,
@@ -15,6 +17,18 @@ pub enum Terrain {
 impl Terrain {
     /// Number of terrain types, i.e. the length of a cost table.
     pub const COUNT: usize = 8;
+
+    /// Every terrain type, in index order.
+    pub const ALL: [Terrain; Terrain::COUNT] = [
+        Terrain::Unknown,
+        Terrain::Water,
+        Terrain::River,
+        Terrain::Plain,
+        Terrain::Mountain,
+        Terrain::Desert,
+        Terrain::Forest,
+        Terrain::Ice,
+    ];
 
     pub fn from_u8(val: u8) -> Terrain {
         match val {

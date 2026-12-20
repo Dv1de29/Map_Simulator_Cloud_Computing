@@ -1,6 +1,8 @@
 //! Movement costs. `step_cost` is the **only** place the cost of moving between two tiles is
 //! defined, so browser previews and server turn resolution can never disagree.
 
+use serde::{Deserialize, Serialize};
+
 use crate::terrain::Terrain;
 
 /// Moving between watery and non-watery terrain costs `cost[Water] × TRANSITION_MULTIPLIER` extra.
@@ -10,7 +12,7 @@ pub const TRANSITION_MULTIPLIER: u32 = 3;
 pub const MISSING_COST: u32 = 9999;
 
 /// Movement cost per terrain type, indexed by `Terrain`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct CostTable([u32; Terrain::COUNT]);
 
 impl CostTable {

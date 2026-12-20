@@ -21,6 +21,10 @@ pub enum EngineError {
     InvalidSettings { expected: usize, found: usize },
     /// An empire id that doesn't exist.
     UnknownEmpire(u32),
+    /// Invalid parameters for creating a game (players, settings).
+    InvalidSetup(String),
+    /// A saved game state that can't be loaded: corrupt, wrong format version, or inconsistent.
+    InvalidState(String),
 }
 
 impl fmt::Display for EngineError {
@@ -43,6 +47,8 @@ impl fmt::Display for EngineError {
                 write!(f, "expected {expected} cost settings, got {found}")
             }
             EngineError::UnknownEmpire(id) => write!(f, "empire {id} doesn't exist"),
+            EngineError::InvalidSetup(reason) => write!(f, "invalid game setup: {reason}"),
+            EngineError::InvalidState(reason) => write!(f, "invalid game state: {reason}"),
         }
     }
 }

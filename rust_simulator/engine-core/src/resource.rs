@@ -1,5 +1,7 @@
+use serde::{Deserialize, Serialize};
+
 /// A resource that can sit on a liveable tile.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[repr(u8)]
 pub enum Resource {
     None = 0,

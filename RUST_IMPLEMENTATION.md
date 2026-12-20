@@ -108,39 +108,44 @@ rust_simulator/                 Cargo workspace
 
 > Verified: 37 native tests pass. All 8 bundled maps parse under the strict rules. Old vs new comparison: 7 maps pixel-identical; on `south_america` the old engine let a capital be placed inside another empire's territory and take 1,013 of its tiles, which the new engine correctly rejects. Frontend builds; no warnings.
 
-## Step 4: `GameState` and serialization
+## Step 4: `GameState` and serialization ✅ done
 
-**Types (draft)**
+Implemented in [state.rs](rust_simulator/engine-core/src/state.rs) and [modifier.rs](rust_simulator/engine-core/src/modifier.rs).
+
 ```rust
 pub struct GameState {
-    pub map: Map,                       // terrain + resources, fixed during a game
-    pub owners: Vec<u8>,                // per tile: 0 = neutral, else seat + 1
-    pub dist: Vec<u32>,                 // per tile: path cost from owner's territory origin
-    pub empires: Vec<Empire>,           // indexed by seat
-    pub cities: Vec<City>,
-    pub relations: Vec<Relation>,       // seats × seats matrix
-    pub alliances: Vec<Option<AllianceId>>, // indexed by seat
-    pub settings: GameSettings,
-    pub turn: u32,
-    pub seed: u64,
+    map: Map,                            // terrain + resources, fixed during a game
+    owners: Vec<u8>,                     // per tile: 0 = neutral, else seat + 1
+    dist: Vec<u32>,                      // per tile: path cost; u32::MAX = unowned
+    empires: Vec<Empire>,                // indexed by seat (max 8 players)
+    cities: Vec<City>,                   // id, tile, owner, level
+    next_city_id: CityId,
+    pairs: Vec<PairState>,               // seats × seats, symmetric: at_war, truce_until
+    alliances: Vec<Option<AllianceId>>,  // indexed by seat
+    settings: GameSettings,
+    turn: u32,
+    seed: u64,
 }
 
 pub struct Empire {
-    pub seat: u8,
-    pub color: u32,
-    pub base_costs: CostTable,          // fixed at game start
-    pub modifiers: Vec<Modifier>,       // bonuses; effective costs derived
-    pub treasury: u32,
-    pub capital_city: Option<CityId>,
-    pub captured_total: u32,            // % of capture threshold
-    pub eliminated: bool,
+    seat, color,
+    base_costs: CostTable,               // fixed at start
+    modifiers: Vec<Modifier>,            // source, terrain, add_flat, add_pct, expires_turn
+    effective_costs: CostTable,          // derived; not serialized, rebuilt on load
+    treasury, capital_city, captured_total, eliminated,
 }
 ```
-- `effective_costs(empire) -> CostTable` implements the formula in MULTYPLAYER.md §4.1.
-- Serialization with `serde` and `postcard` (compact, stable binary format).
-- `state_hash(&GameState) -> u64` using xxHash3 over the serialized bytes.
 
-**Done when** round-trip tests (serialize → deserialize → equal hash) pass.
+**Decisions made while implementing**
+- **Relations aren't stored as a matrix of Peace/War/Alliance.** The alliance relation is *derived* from alliance membership, and `pairs` only stores war and truce state for empires outside a shared alliance. This makes it impossible for the matrix and the alliance groups to disagree.
+- **`GameSettings` holds only rule values** (victory %, fog, allied vision, reveal modifiers, truce turns, proposal expiry, max alliance size, capture threshold, starting treasury). Lobby values (turn duration, max players) stay on the server.
+- **Format version byte.** `to_bytes()` = `STATE_FORMAT_VERSION` + postcard encoding. `from_bytes` rejects other versions, corrupt input, and states that break any invariant (sizes, owner seats, symmetric pairs, capitals, city ids), so turn logic can trust a loaded state.
+- **Effective cost formula** uses `i128` intermediates so no input can overflow, with a 10% floor and a minimum cost of 1.
+- Cities don't have a capture weight yet; it's added in phase 3 when the capture rules are decided.
+
+**Snapshot size** (fresh 6-player game, measured): world map 2 MB raw / **20 KB gzipped**; save + hash + load ≈ 8 ms. Most of the raw size is the "unowned" distance marker, so **the server should store snapshots gzipped**. If raw size ever matters, storing `dist` only for owned tiles is an easy layout change.
+
+> Verified: 55 native tests pass in debug and release, including round-trip (bytes and hash identical), hash changes on any change, a **golden hash** that detects accidental layout or rule changes, rejection of bad and inconsistent input, and the effective-cost formula (design-doc example, order independence, floors, expiry, overflow). No warnings.
 
 ## Step 5: orders and `apply_turn` (MVP: `PlaceCapital`, `Expand`)
 

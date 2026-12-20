@@ -1,8 +1,10 @@
+use serde::{Deserialize, Serialize};
+
 use crate::{error::EngineError, resource::Resource, terrain::Terrain};
 
 /// The static part of the world: terrain and resources on a `width × height` grid.
 /// Tiles are stored row by row; tile `(x, y)` is at index `y * width + x`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Map {
     width: usize,
     height: usize,
@@ -32,6 +34,24 @@ impl Map {
             map.import_resources(data)?;
         }
         Ok(map)
+    }
+
+    /// Checks the invariants of a map that didn't come from `parse` (e.g. deserialized).
+    pub(crate) fn check_consistent(&self) -> Result<(), String> {
+        let size = self.width * self.height;
+        if size == 0 {
+            return Err("map is empty".into());
+        }
+        if self.tiles.len() != size || self.resources.len() != size {
+            return Err(format!(
+                "map is {}x{} but has {} tiles and {} resources",
+                self.width,
+                self.height,
+                self.tiles.len(),
+                self.resources.len()
+            ));
+        }
+        Ok(())
     }
 
     pub fn width(&self) -> usize {
