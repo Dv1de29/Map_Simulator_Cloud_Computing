@@ -14,6 +14,14 @@ Each empire starts from a capital on a map made of terrain tiles (plains, forest
 
 The rules are a deterministic engine written in **Rust** and compiled to **WebAssembly**, with a **React** frontend. The same orders on the same state always give the same result, on any machine. Today the game is fully playable in the browser against bots. See [docs/21-12-2026-state](docs/21-12-2026-state/README.md) for the full description.
 
+
+| Map | Diplomacy |
+| -- | -- |
+| <img width="1180" height="728" alt="Screenshot 2026-12-20 at 22 08 28" src="https://github.com/user-attachments/assets/e64f6f1a-71a9-4dc7-ba43-98aeeaaaa7f3" /> | <img width="1162" height="727" alt="Screenshot 2026-12-20 at 23 33 11" src="https://github.com/user-attachments/assets/db104b9d-ff1e-4fbb-92da-fe2cd9a4ac65" /> | 
+
+
+
+
 ## Cloud architecture (planned)
 
 The next stage turns the game into **online multiplayer** hosted on Azure. The server is the single source of truth: it collects every player's orders, resolves the turn with the same Rust engine the browser uses, stores the result, and sends each player only what their empire is allowed to see.
