@@ -1,10 +1,14 @@
 // TypeScript mirrors of the JSON exchanged with the WASM `Game` (rust_simulator/engine-wasm/src/game.rs).
-// Rust enums use serde's default external tagging: `{ "Expand": { target, budget } }`,
+// Rust enums use serde's default external tagging: `{ "Expand": { budget } }`,
 // unit variants are plain strings ("NotEnoughGold"), and `Result` is `{ Ok: ... } | { Err: ... }`.
+
+/** What a border part does this turn. Only Attack has an effect so far. */
+export type Stance = 'Attack' | 'Defend' | 'Hold';
 
 export type Order =
     | { PlaceCapital: { tile: number } }
-    | { Expand: { target: number; budget: number } }
+    | { SetBorder: { tiles: number[]; stance: Stance } }
+    | { Expand: { budget: number } }
     | { BuildCity: { tile: number } };
 
 export type Rejection =
@@ -17,12 +21,17 @@ export type Rejection =
     | 'AlreadyHasCapital'
     | 'NotEnoughGold'
     | 'ZeroBudget'
+    | { NotBorderTile: { tile: number } }
+    | 'BadBorderSize'
+    | 'NoAttackBorder'
+    | 'DuplicateExpand'
     | 'TooManyOrders'
     | 'Eliminated';
 
 export type OrderEffect =
     | { CapitalPlaced: { city: number } }
     | { CityBuilt: { city: number; gold_spent: number } }
+    | { BorderSet: { stance: Stance; tiles: number } }
     | { Expanded: { budget: number; gold_spent: number; tiles_claimed: number } };
 
 export interface OrderReport {
@@ -92,7 +101,6 @@ export interface RulesInfo {
         city_cost: number;
         expansion_price_pct: number;
         capital_claim_budget: number;
-        expansion_pull_pct: number;
         capital_control: number;
         capital_control_range: number;
         city_control: number;

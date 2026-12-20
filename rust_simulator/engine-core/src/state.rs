@@ -24,7 +24,7 @@ pub type AllianceId = u8;
 pub const MAX_PLAYERS: usize = 8;
 
 /// Prefix byte of `to_bytes`. Bump it whenever the serialized layout changes.
-pub const STATE_FORMAT_VERSION: u8 = 4;
+pub const STATE_FORMAT_VERSION: u8 = 7;
 
 /// Game rules chosen in the lobby; locked once the game starts.
 /// Lobby-only values (turn duration, max players) live on the server, not here.
@@ -602,7 +602,7 @@ mod tests {
         assert_eq!(sample_state().state_hash(), GOLDEN_HASH);
     }
 
-    const GOLDEN_HASH: u64 = 75051958550839082;
+    const GOLDEN_HASH: u64 = 3378851533453305238;
 
     #[test]
     fn from_bytes_rejects_bad_input() {

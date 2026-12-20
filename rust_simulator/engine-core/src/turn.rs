@@ -4,11 +4,13 @@
 //! 1. **Validate**: finished games and bad seats are errors; per-order limits are rejections.
 //! 2. **Capitals**: `PlaceCapital` orders, in initiative order. Each new capital gets a free
 //!    starting claim that runs in the expansion phase.
-//! 3. **Economy**: every empire collects `rules::income` (per-tile income scaled by control).
-//! 4. **Build**: `BuildCity` orders, in initiative order, priced by `rules::city_build_cost`.
-//! 5. **Expansion**: all `Expand` orders and starting claims run simultaneously
-//!    (see `expansion.rs`). Budgets are capped by the gold left after building.
-//! 6. **Victory**: an alliance (or a lone empire) holding `victory_percent` of the land wins.
+//! 3. **Borders**: `SetBorder` orders are checked against each empire's border; the Attack parts
+//!    are what `Expand` grows from. Defend and Hold are accepted but have no effect yet (TODO).
+//! 4. **Economy**: every empire collects `rules::income` (per-tile income scaled by control).
+//! 5. **Build**: `BuildCity` orders, in initiative order, priced by `rules::city_build_cost`.
+//! 6. **Expansion**: each empire's `Expand` (one per turn) and the starting claims run
+//!    simultaneously (see `expansion.rs`). Budgets are capped by the gold left after building.
+//! 7. **Victory**: an alliance (or a lone empire) holding `victory_percent` of the land wins.
 //!
 //! The result depends only on the state and the orders: not on the order seats are passed in,
 //! the platform, or timing. Initiative rotates each turn: seat `s` has rank `(s + turn) % players`,
@@ -19,9 +21,10 @@
 use std::collections::BTreeMap;
 
 use crate::{
+    border::{MAX_BORDER_PART_TILES, is_border},
     error::EngineError,
     expansion::{self, Limit, Request},
-    order::{Event, MAX_ORDERS_PER_TURN, Order, OrderEffect, OrderReport, Rejection},
+    order::{Event, MAX_ORDERS_PER_TURN, Order, OrderEffect, OrderReport, Rejection, Stance},
     rules::{self, EconomySnapshot},
     state::{GameState, Seat},
 };
@@ -69,10 +72,11 @@ pub fn apply_turn(state: &GameState, orders: &[(Seat, Vec<Order>)]) -> Result<Tu
 
     validate(&state, &by_seat, &mut results);
     let starting_claims = place_capitals(&mut state, &by_seat, &seats_by_initiative, &mut results, &mut events);
+    let attack_borders = set_borders(&state, &by_seat, &mut results);
     state.recompute_control(); // income depends on control
     collect_income(&mut state, &mut events);
     build_cities(&mut state, &by_seat, &seats_by_initiative, &mut results, &mut events);
-    expand(&mut state, &by_seat, starting_claims, &rank, &mut results, &mut events);
+    expand(&mut state, &by_seat, starting_claims, attack_borders, &rank, &mut results, &mut events);
     state.recompute_control(); // new tiles and cities
     check_victory(&mut state, &mut events);
     state.advance_turn();
@@ -134,7 +138,7 @@ fn place_capitals(
                 events.push(Event::CapitalPlaced { seat, tile, city });
                 claims.push(Request {
                     seat,
-                    target: None,
+                    from: vec![tile as usize],
                     limit: Limit::Radius(state.settings().rules.capital_claim_budget),
                 });
                 OrderEffect::CapitalPlaced { city }
@@ -152,6 +156,37 @@ fn place_capitals(
         }
     }
     claims
+}
+
+/// Checks the `SetBorder` orders; returns each seat's Attack tiles (sorted, no duplicates).
+fn set_borders(state: &GameState, by_seat: &[&[Order]], results: &mut Results) -> Vec<Vec<usize>> {
+    let mut attack = vec![Vec::new(); by_seat.len()];
+    for (seat, list) in by_seat.iter().enumerate() {
+        for (index, order) in list.iter().enumerate() {
+            let Order::SetBorder { tiles, stance } = order else { continue };
+            if results[seat][index].is_some() {
+                continue;
+            }
+            let outcome = if tiles.is_empty() || tiles.len() > MAX_BORDER_PART_TILES {
+                Err(Rejection::BadBorderSize)
+            } else if let Some(&tile) = tiles.iter().find(|&&t| !is_border(state, seat as Seat, t as usize)) {
+                Err(Rejection::NotBorderTile { tile })
+            } else {
+                match stance {
+                    Stance::Attack => attack[seat].extend(tiles.iter().map(|&t| t as usize)),
+                    // TODO: Defend and Hold have no effect yet.
+                    Stance::Defend | Stance::Hold => {}
+                }
+                Ok(OrderEffect::BorderSet { stance: *stance, tiles: tiles.len() as u32 })
+            };
+            results[seat][index] = Some(outcome);
+        }
+    }
+    for tiles in &mut attack {
+        tiles.sort_unstable();
+        tiles.dedup();
+    }
+    attack
 }
 
 fn collect_income(state: &mut GameState, events: &mut Vec<Event>) {
@@ -201,6 +236,7 @@ fn expand(
     state: &mut GameState,
     by_seat: &[&[Order]],
     starting_claims: Vec<Request>,
+    attack_borders: Vec<Vec<usize>>,
     rank: &[u32],
     results: &mut Results,
     events: &mut Vec<Event>,
@@ -211,14 +247,17 @@ fn expand(
     let mut origins = Vec::new();
 
     for (seat, list) in by_seat.iter().enumerate() {
-        let mut available = state.empires()[seat].treasury;
+        let available = state.empires()[seat].treasury;
+        let mut expanded = false;
         for (index, order) in list.iter().enumerate() {
-            let Order::Expand { target, budget } = *order else { continue };
+            let Order::Expand { budget } = *order else { continue };
             if results[seat][index].is_some() {
                 continue;
             }
-            let rejection = if target as usize >= state.map().len() {
-                Some(Rejection::OutOfBounds)
+            let rejection = if expanded {
+                Some(Rejection::DuplicateExpand)
+            } else if attack_borders[seat].is_empty() {
+                Some(Rejection::NoAttackBorder)
             } else if budget == 0 {
                 Some(Rejection::ZeroBudget)
             } else if available == 0 {
@@ -230,12 +269,11 @@ fn expand(
                 results[seat][index] = Some(Err(rejection));
                 continue;
             }
-            let budget = budget.min(available);
-            available -= budget;
+            expanded = true;
             requests.push(Request {
                 seat: seat as Seat,
-                target: Some(target as usize),
-                limit: Limit::Gold(budget),
+                from: attack_borders[seat].clone(),
+                limit: Limit::Gold(budget.min(available)),
             });
             origins.push((seat, index));
         }
@@ -310,6 +348,7 @@ fn check_victory(state: &mut GameState, events: &mut Vec<Event>) {
 mod tests {
     use super::*;
     use crate::{
+        border::border_tiles,
         cost::CostTable,
         map::Map,
         rules::EconomySnapshot,
@@ -360,7 +399,7 @@ mod tests {
         let state = game("PPPP", 1, |_| {});
         let out = play(
             &state,
-            vec![(0, vec![Order::BuildCity { tile: 0 }, Order::Expand { target: 1, budget: 10 }])],
+            vec![(0, vec![Order::BuildCity { tile: 0 }, Order::Expand { budget: 10 }])],
         );
         assert_eq!(result(&out, 0, 0), &Err(Rejection::NoCapital));
         assert_eq!(result(&out, 0, 1), &Err(Rejection::NoCapital));
@@ -404,20 +443,30 @@ mod tests {
         state
     }
 
+    /// Orders that mark `tiles` as an Attack border part and expand from it with `budget`.
+    fn attack(tiles: &[u32], budget: u32) -> Vec<Order> {
+        vec![
+            Order::SetBorder { tiles: tiles.to_vec(), stance: Stance::Attack },
+            Order::Expand { budget },
+        ]
+    }
+
     #[test]
-    fn expansion_grows_toward_the_target_and_spends_gold() {
+    fn expansion_grows_cheapest_first_and_spends_gold() {
         let state = started("PPPPPPPPP", 4, 0);
         // Turn 1 income: 50 base + 1 tile + 25 capital city = 76 gold.
-        let out = play(&state, vec![(0, vec![Order::Expand { target: 8, budget: 30 }])]);
+        let out = play(&state, vec![(0, attack(&[4], 30))]);
+        assert_eq!(result(&out, 0, 0), &Ok(OrderEffect::BorderSet { stance: Stance::Attack, tiles: 1 }));
         assert_eq!(
-            result(&out, 0, 0),
+            result(&out, 0, 1),
             &Ok(OrderEffect::Expanded { budget: 30, gold_spent: 30, tiles_claimed: 2 })
         );
+        // Both neighbours cost 15; ties go to the lower tile index.
         let expected: Vec<Option<Seat>> =
-            [None, None, None, None, Some(0), Some(0), Some(0), None, None].to_vec();
+            [None, None, None, Some(0), Some(0), Some(0), None, None, None].to_vec();
         assert_eq!(owners(&out.state), expected);
         assert_eq!(out.state.empire(0).unwrap().treasury, 76 - 30);
-        assert_eq!(claimed_tiles(&out), vec![5, 6]);
+        assert_eq!(claimed_tiles(&out), vec![3, 5]);
     }
 
     fn claimed_tiles(out: &TurnOutcome) -> Vec<u32> {
@@ -431,24 +480,70 @@ mod tests {
     }
 
     #[test]
-    fn direction_discount_reaches_three_times_farther_toward_the_target() {
-        // Pull 50%: toward ×0.5, away ×1.5. Eight plain tiles: six toward, two away.
-        let state = started(&"P".repeat(21), 10, 1000);
-        let out = play(&state, vec![(0, vec![Order::Expand { target: 20, budget: 8 * 15 }])]);
-        let owned: Vec<usize> = (0..21).filter(|&t| out.state.owner(t).is_some()).collect();
-        assert_eq!(owned, (8..=16).collect::<Vec<_>>());
+    fn expansion_grows_only_from_attack_parts() {
+        // Start area 3..=5; borders at 3 and 5. Attack only the right side.
+        let mut state = game(&"P".repeat(9), 1, |s| s.rules.capital_claim_budget = 15);
+        state = play(&state, vec![(0, vec![Order::PlaceCapital { tile: 4 }])]).state;
+        state.empire_mut(0).treasury = 1000;
+        let out = play(&state, vec![(0, attack(&[5], 30))]);
+        assert_eq!(claimed_tiles(&out), vec![6, 7]);
     }
 
     #[test]
-    fn no_pull_grows_evenly() {
-        let mut state = game(&"P".repeat(21), 1, |s| {
-            s.rules.capital_claim_budget = 0;
-            s.rules.expansion_pull_pct = 0;
-        });
-        state = play(&state, vec![(0, vec![Order::PlaceCapital { tile: 10 }])]).state;
-        let out = play(&state, vec![(0, vec![Order::Expand { target: 20, budget: 4 * 15 }])]);
-        let owned: Vec<usize> = (0..21).filter(|&t| out.state.owner(t).is_some()).collect();
-        assert_eq!(owned, (8..=12).collect::<Vec<_>>());
+    fn expansion_stops_when_nothing_is_left_to_claim() {
+        let state = started("WPPPW", 2, 1000);
+        let out = play(&state, vec![(0, attack(&[2], 5000))]);
+        // Two land tiles; water is crossed but leads nowhere.
+        assert_eq!(result(&out, 0, 1), &Ok(OrderEffect::Expanded { budget: 1076, gold_spent: 30, tiles_claimed: 2 }));
+    }
+
+    #[test]
+    fn expand_needs_an_attack_border() {
+        let state = started("PPPPP", 2, 100);
+        let out = play(&state, vec![(0, vec![Order::Expand { budget: 50 }])]);
+        assert_eq!(result(&out, 0, 0), &Err(Rejection::NoAttackBorder));
+
+        // Defend and Hold are accepted but do nothing (yet), so they don't enable Expand.
+        let orders = vec![
+            Order::SetBorder { tiles: vec![2], stance: Stance::Defend },
+            Order::SetBorder { tiles: vec![2], stance: Stance::Hold },
+            Order::Expand { budget: 50 },
+        ];
+        let out = play(&state, vec![(0, orders)]);
+        assert_eq!(result(&out, 0, 0), &Ok(OrderEffect::BorderSet { stance: Stance::Defend, tiles: 1 }));
+        assert_eq!(result(&out, 0, 1), &Ok(OrderEffect::BorderSet { stance: Stance::Hold, tiles: 1 }));
+        assert_eq!(result(&out, 0, 2), &Err(Rejection::NoAttackBorder));
+        assert!(claimed_tiles(&out).is_empty());
+    }
+
+    #[test]
+    fn border_parts_must_be_your_border() {
+        let mut state = game(&"P".repeat(9), 1, |s| s.rules.capital_claim_budget = 15);
+        state = play(&state, vec![(0, vec![Order::PlaceCapital { tile: 4 }])]).state;
+        let set = |tiles: Vec<u32>| Order::SetBorder { tiles, stance: Stance::Attack };
+        let out = play(&state, vec![(0, vec![
+            set(vec![3, 4]),  // 4 is inside the territory
+            set(vec![0]),     // neutral
+            set(vec![]),
+            set(vec![3; MAX_BORDER_PART_TILES + 1]),
+            set(vec![3, 5]),
+        ])]);
+        assert_eq!(result(&out, 0, 0), &Err(Rejection::NotBorderTile { tile: 4 }));
+        assert_eq!(result(&out, 0, 1), &Err(Rejection::NotBorderTile { tile: 0 }));
+        assert_eq!(result(&out, 0, 2), &Err(Rejection::BadBorderSize));
+        assert_eq!(result(&out, 0, 3), &Err(Rejection::BadBorderSize));
+        assert!(result(&out, 0, 4).is_ok());
+    }
+
+    #[test]
+    fn only_one_expand_per_turn() {
+        let state = started("PPPPPPPPP", 4, 0);
+        let mut orders = attack(&[4], 15);
+        orders.push(Order::Expand { budget: 15 });
+        let out = play(&state, vec![(0, orders)]);
+        assert!(result(&out, 0, 1).is_ok());
+        assert_eq!(result(&out, 0, 2), &Err(Rejection::DuplicateExpand));
+        assert_eq!(claimed_tiles(&out).len(), 1);
     }
 
     #[test]
@@ -472,7 +567,7 @@ PPPPPPPPPPPPPPP";
             let mut state = GameState::new(Map::parse(MAP, None).unwrap(), settings, &setups, 1).unwrap();
             state = play(&state, vec![(0, vec![Order::PlaceCapital { tile: 2 * 15 + 1 }])]).state;
             state.empire_mut(0).treasury = 400 * factor;
-            let out = play(&state, vec![(0, vec![Order::Expand { target: 7 * 15 + 13, budget: 400 * factor }])]);
+            let out = play(&state, vec![(0, attack(&[2 * 15 + 1], 400 * factor))]);
             claimed_tiles(&out)
         };
         let normal = run(1);
@@ -481,61 +576,37 @@ PPPPPPPPPPPPPPP";
     }
 
     #[test]
-    fn pull_above_the_maximum_is_rejected() {
-        let mut settings = GameSettings::default_for(1);
-        settings.rules.expansion_pull_pct = 91;
-        let setups = [PlayerSetup { color: 0, base_costs: COSTS }];
-        assert!(matches!(
-            GameState::new(Map::parse("PP", None).unwrap(), settings, &setups, 0),
-            Err(EngineError::InvalidSetup(_))
-        ));
-    }
-
-    #[test]
     fn expansion_budget_is_capped_by_the_treasury() {
         let state = started("PPPPPPPPP", 4, 0);
-        let out = play(
-            &state,
-            vec![(0, vec![
-                Order::Expand { target: 8, budget: 40 },
-                Order::Expand { target: 0, budget: 1000 },
-                Order::Expand { target: 0, budget: 5 },
-            ])],
-        );
-        // 76 gold: 40 to the first order, the remaining 36 to the second (two plain tiles = 30),
-        // nothing for the third.
-        assert!(matches!(result(&out, 0, 0), Ok(OrderEffect::Expanded { budget: 40, .. })));
+        let out = play(&state, vec![(0, attack(&[4], 1000))]);
+        // 76 gold after income: five plain tiles (75).
         assert_eq!(
             result(&out, 0, 1),
-            &Ok(OrderEffect::Expanded { budget: 36, gold_spent: 30, tiles_claimed: 2 })
+            &Ok(OrderEffect::Expanded { budget: 76, gold_spent: 75, tiles_claimed: 5 })
         );
-        assert_eq!(result(&out, 0, 2), &Err(Rejection::NotEnoughGold));
+        assert_eq!(out.state.empire(0).unwrap().treasury, 1);
     }
 
     #[test]
-    fn expansion_rejects_bad_parameters() {
+    fn expansion_rejects_a_zero_budget() {
         let state = started("PPP", 1, 0);
-        let out = play(
-            &state,
-            vec![(0, vec![Order::Expand { target: 2, budget: 0 }, Order::Expand { target: 3, budget: 9 }])],
-        );
-        assert_eq!(result(&out, 0, 0), &Err(Rejection::ZeroBudget));
-        assert_eq!(result(&out, 0, 1), &Err(Rejection::OutOfBounds));
+        let out = play(&state, vec![(0, attack(&[1], 0))]);
+        assert_eq!(result(&out, 0, 1), &Err(Rejection::ZeroBudget));
     }
 
     #[test]
     fn expansion_crosses_water_without_claiming_it() {
         let state = started("PWWP", 0, 0);
-        let out = play(&state, vec![(0, vec![Order::Expand { target: 3, budget: 76 }])]);
+        let out = play(&state, vec![(0, attack(&[0], 76))]);
         // Plain → water (25 + 75 penalty) → water (25) → plain (15 + 75 penalty) = 215 > 76.
         assert_eq!(owners(&out.state), vec![Some(0), None, None, None]);
 
         let mut rich = state.clone();
         rich.empire_mut(0).treasury = 1000;
-        let out = play(&rich, vec![(0, vec![Order::Expand { target: 3, budget: 1000 }])]);
+        let out = play(&rich, vec![(0, attack(&[0], 1000))]);
         assert_eq!(owners(&out.state), vec![Some(0), None, None, Some(0)]);
         assert!(matches!(
-            result(&out, 0, 0),
+            result(&out, 0, 1),
             Ok(OrderEffect::Expanded { gold_spent: 215, tiles_claimed: 1, .. })
         ));
     }
@@ -559,8 +630,8 @@ PPPPPPPPPPPPPPP";
             state
         };
         let orders = vec![
-            (0, vec![Order::Expand { target: 4, budget: 30 }]),
-            (1, vec![Order::Expand { target: 0, budget: 30 }]),
+            (0, attack(&[0], 30)),
+            (1, attack(&[4], 30)),
         ];
         // Turn 1: seat 1 has rank 0, so it takes tile 2.
         let out = play(&setup(false), orders.clone());
@@ -583,8 +654,8 @@ PPPPPPPPPPPPPPP";
         let out = play(
             &state,
             vec![
-                (0, vec![Order::Expand { target: 4, budget: 40 }]),
-                (1, vec![Order::Expand { target: 0, budget: 40 }]),
+                (0, attack(&[0], 40)),
+                (1, attack(&[4], 40)),
             ],
         );
         // Tile 2 is forest: seat 0 pays 20 + 20 = 40, seat 1 pays 15 + 20 = 35 → seat 1 first.
@@ -627,7 +698,8 @@ PPPPPPPPPPPPPPP";
         // 3 of 8 land tiles.
         assert!(!out.state.is_over());
         assert_eq!(land_share(&out.state, &[0]), 37);
-        let out = play(&out.state, vec![(0, vec![Order::Expand { target: 3, budget: 15 }])]);
+        // Borders: 1 (next to 2) and 8 (next to 9). Attack from 1 claims 2.
+        let out = play(&out.state, vec![(0, attack(&[1], 15))]);
         assert!(out.state.is_over());
         assert_eq!(out.state.winners(), &[0]);
         assert_eq!(out.events.last(), Some(&Event::Victory { seats: vec![0] }));
@@ -803,37 +875,47 @@ WWWPPPRRPPFFPMMM
 PPPPPPPRPPPPPMMM
 PPPPDDDRRRPPPPPP";
 
-    fn scripted_turns() -> Vec<Vec<(Seat, Vec<Order>)>> {
-        vec![
-            vec![
+    /// Attack from the whole border of `seat` with `budget`.
+    fn attack_all(state: &GameState, seat: Seat, budget: u32) -> (Seat, Vec<Order>) {
+        (seat, attack(&border_tiles(state, seat), budget))
+    }
+
+    /// The orders of scripted turn `k` (border parts depend on the state, so they're built from it).
+    fn scripted_turn(state: &GameState, k: usize) -> Vec<(Seat, Vec<Order>)> {
+        match k {
+            0 => vec![
                 (0, vec![Order::PlaceCapital { tile: 17 }]),
                 (1, vec![Order::PlaceCapital { tile: 30 }]),
                 (2, vec![Order::PlaceCapital { tile: 120 }]),
             ],
-            vec![
-                (0, vec![Order::Expand { target: 72, budget: 120 }]),
-                (1, vec![Order::Expand { target: 72, budget: 120 }]),
-                (2, vec![Order::Expand { target: 72, budget: 120 }]),
+            1 => (0..3).map(|seat| attack_all(state, seat, 120)).collect(),
+            2 => vec![
+                {
+                    let (seat, mut orders) = attack_all(state, 0, 500);
+                    orders.insert(0, Order::BuildCity { tile: 18 });
+                    (seat, orders)
+                },
+                attack_all(state, 1, 500),
+                // Seat 2: only the first border tile attacks, the rest holds.
+                {
+                    let border = border_tiles(state, 2);
+                    let mut orders = attack(&border[..1], 160);
+                    orders.push(Order::SetBorder { tiles: border[1..].to_vec(), stance: Stance::Hold });
+                    (2, orders)
+                },
             ],
-            vec![
-                (0, vec![Order::BuildCity { tile: 18 }, Order::Expand { target: 0, budget: 500 }]),
-                (1, vec![Order::Expand { target: 47, budget: 500 }]),
-                (2, vec![Order::Expand { target: 127, budget: 80 }, Order::Expand { target: 96, budget: 80 }]),
-            ],
-            vec![],
-            vec![
-                (0, vec![Order::Expand { target: 127, budget: 1000 }]),
-                (1, vec![Order::Expand { target: 112, budget: 1000 }]),
-                (2, vec![Order::Expand { target: 15, budget: 1000 }]),
-            ],
-        ]
+            3 => vec![],
+            _ => (0..3).map(|seat| attack_all(state, seat, 1000)).collect(),
+        }
     }
+
+    const SCRIPTED_TURNS: usize = 5;
 
     fn golden_game() -> (GameState, Vec<Event>) {
         let mut state = game(GOLDEN_MAP, 3, |s| s.victory_percent = 90);
         let mut all_events = Vec::new();
-        for turn in scripted_turns() {
-            let out = play(&state, turn);
+        for k in 0..SCRIPTED_TURNS {
+            let out = play(&state, scripted_turn(&state, k));
             all_events.extend(out.events);
             state = out.state;
         }
@@ -856,13 +938,14 @@ PPPPDDDRRRPPPPPP";
         assert_eq!(golden_game().0.state_hash(), GOLDEN_GAME_HASH);
     }
 
-    const GOLDEN_GAME_HASH: u64 = 10734163820826832404;
+    const GOLDEN_GAME_HASH: u64 = 505587732165853082;
 
 
     #[test]
     fn seat_order_of_submission_does_not_matter() {
         let mut state = game(GOLDEN_MAP, 3, |s| s.victory_percent = 90);
-        for turn in scripted_turns() {
+        for k in 0..SCRIPTED_TURNS {
+            let turn = scripted_turn(&state, k);
             let forward = play(&state, turn.clone());
             let mut reversed_turn = turn.clone();
             reversed_turn.reverse();

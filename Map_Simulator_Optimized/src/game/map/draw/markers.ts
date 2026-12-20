@@ -2,25 +2,19 @@
 import type { CityInfo, Order } from '../../types';
 import { CAPITAL_MARKER_PX, CITY_MARKER_PX, ORDER_MARKER_PX } from '../constants';
 
-/** The tile an order points at. */
-export function orderTile(order: Order): number {
+/** The tile an order points at, or null for orders without one (borders, Expand). */
+export function orderTile(order: Order): number | null {
     if ('PlaceCapital' in order) return order.PlaceCapital.tile;
-    if ('Expand' in order) return order.Expand.target;
-    return order.BuildCity.tile;
+    if ('BuildCity' in order) return order.BuildCity.tile;
+    return null;
 }
 
-/** Expand: a cross. Capital / city orders: a circle. */
-export function drawOrderMarker(ctx: CanvasRenderingContext2D, order: Order, x: number, y: number) {
-    const m = ORDER_MARKER_PX;
+/** Capital / city orders: a circle on the tile. */
+export function drawOrderMarker(ctx: CanvasRenderingContext2D, x: number, y: number) {
     ctx.lineWidth = 2;
     ctx.strokeStyle = '#ffffff';
     ctx.beginPath();
-    if ('Expand' in order) {
-        ctx.moveTo(x - m, y - m); ctx.lineTo(x + m, y + m);
-        ctx.moveTo(x + m, y - m); ctx.lineTo(x - m, y + m);
-    } else {
-        ctx.arc(x, y, m, 0, Math.PI * 2);
-    }
+    ctx.arc(x, y, ORDER_MARKER_PX, 0, Math.PI * 2);
     ctx.stroke();
 }
 

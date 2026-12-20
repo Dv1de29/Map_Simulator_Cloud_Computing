@@ -39,9 +39,6 @@ pub struct Rules {
     pub expansion_price_pct: u32,
     /// Free path-cost radius claimed around a newly placed capital.
     pub capital_claim_budget: u32,
-    /// How strongly `Expand` grows toward its target, 0–90 (see `expansion.rs`). With 50, a step
-    /// toward the target counts ×0.5 for claim order, sideways ×1, away ×1.5. Doesn't affect price.
-    pub expansion_pull_pct: u32,
     /// Control on the capital tile; falls off linearly to 0 at `capital_control_range` tiles.
     pub capital_control: u32,
     pub capital_control_range: u32,
@@ -53,17 +50,8 @@ pub struct Rules {
     pub min_control: u32,
 }
 
-/// Highest allowed `expansion_pull_pct`: a step toward the target always keeps some cost.
-pub const MAX_EXPANSION_PULL_PCT: u32 = 90;
-
 impl Rules {
     pub(crate) fn validate(&self) -> Result<(), String> {
-        if self.expansion_pull_pct > MAX_EXPANSION_PULL_PCT {
-            return Err(format!(
-                "expansion_pull_pct must be 0–{MAX_EXPANSION_PULL_PCT}, got {}",
-                self.expansion_pull_pct
-            ));
-        }
         if self.capital_control_range == 0 || self.city_control_range == 0 {
             return Err("control ranges must be at least 1 tile".into());
         }
@@ -84,7 +72,6 @@ impl Default for Rules {
             city_cost: 200,
             expansion_price_pct: 100,
             capital_claim_budget: 150,
-            expansion_pull_pct: 50,
             capital_control: 100,
             capital_control_range: 60,
             city_control: 50,

@@ -343,6 +343,18 @@ impl Game {
 
     /// Median control per grid cell of `cell × cell` tiles, row-major with
     /// `ceil(width / cell)` columns; 255 = no owned tile in the cell.
+    /// The border part of `seat` from tile `a` to tile `b`: both ends snap to the nearest border
+    /// tile, then the shortest path along the border. Empty if an end isn't near the border or
+    /// the ends are on separate borders.
+    pub fn border_segment(&self, seat: Seat, a: usize, b: usize) -> Vec<u32> {
+        engine_core::border::border_segment(&self.state, seat, a, b).unwrap_or_default()
+    }
+
+    /// All border tiles of `seat` (owned tiles touching a tile it doesn't own).
+    pub fn border_tiles(&self, seat: Seat) -> Vec<u32> {
+        engine_core::border::border_tiles(&self.state, seat)
+    }
+
     pub fn control_grid(&self, cell: usize) -> Vec<u8> {
         engine_core::control::control_grid(&self.state, cell)
     }

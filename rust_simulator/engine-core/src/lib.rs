@@ -5,6 +5,7 @@
 //! integer maths only, no iteration over hash maps, no threads, no logging.
 //! See RUST_IMPLEMENTATION.md at the repository root.
 
+pub mod border;
 pub mod control;
 pub mod cost;
 pub mod error;
@@ -24,7 +25,7 @@ pub use cost::{CostTable, MISSING_COST, step_cost};
 pub use error::EngineError;
 pub use map::Map;
 pub use modifier::{Modifier, ModifierSource, effective_costs};
-pub use order::{Event, MAX_ORDERS_PER_TURN, Order, OrderEffect, OrderReport, Rejection};
+pub use order::{Event, MAX_ORDERS_PER_TURN, Order, OrderEffect, OrderReport, Rejection, Stance};
 pub use rules::{EconomySnapshot, Rules};
 pub use pathfinding::distance_map;
 pub use resource::Resource;

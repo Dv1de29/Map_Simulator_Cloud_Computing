@@ -6,7 +6,8 @@ export const coords = (tile: number, width: number) => `(${tile % width}, ${Math
 
 export function describeOrder(order: Order, width: number): string {
     if ('PlaceCapital' in order) return `Place capital at ${coords(order.PlaceCapital.tile, width)}`;
-    if ('Expand' in order) return `Expand toward ${coords(order.Expand.target, width)}, up to ${order.Expand.budget} gold`;
+    if ('SetBorder' in order) return `${order.SetBorder.stance} border (${order.SetBorder.tiles.length} tiles)`;
+    if ('Expand' in order) return `Expand from Attack borders, up to ${order.Expand.budget} gold`;
     return `Build city at ${coords(order.BuildCity.tile, width)}`;
 }
 
@@ -19,12 +20,16 @@ const REJECTION_TEXT: Record<string, string> = {
     AlreadyHasCapital: 'you already have a capital',
     NotEnoughGold: 'not enough gold',
     ZeroBudget: 'budget is zero',
+    BadBorderSize: 'border part is empty or too long',
+    NoAttackBorder: 'no Attack border part this turn',
+    DuplicateExpand: 'only one expansion per turn',
     TooManyOrders: 'too many orders this turn',
     Eliminated: 'your empire was eliminated',
 };
 
 export function describeRejection(r: Rejection): string {
     if (typeof r === 'string') return REJECTION_TEXT[r] ?? r;
+    if ('NotBorderTile' in r) return `tile ${r.NotBorderTile.tile} is not on your border`;
     return `tile owned by empire ${r.TileOwned.owner + 1}`;
 }
 
@@ -34,6 +39,10 @@ export function describeResult(report: OrderReport): { ok: boolean; text: string
     const effect = result.Ok;
     if ('CapitalPlaced' in effect) return { ok: true, text: 'Capital founded' };
     if ('CityBuilt' in effect) return { ok: true, text: `City built for ${effect.CityBuilt.gold_spent} gold` };
+    if ('BorderSet' in effect) {
+        const { stance, tiles } = effect.BorderSet;
+        return { ok: true, text: stance === 'Attack' ? `${tiles} tiles to attack from` : `${stance}: no effect yet` };
+    }
     const e = effect.Expanded;
     return { ok: true, text: `Claimed ${e.tiles_claimed} tiles for ${e.gold_spent} of ${e.budget} gold` };
 }

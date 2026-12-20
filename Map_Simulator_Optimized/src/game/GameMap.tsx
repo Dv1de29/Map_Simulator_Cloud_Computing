@@ -6,14 +6,16 @@
  *     ├ MapSpace           zoomed/panned by a CSS transform; one pixel per tile
  *     │ ├ TerrainLayer
  *     │ ├ ColorLayer       territory or control colours, plus the end-of-turn claim animation
- *     │ └ PreviewLayer     tiles the queued orders would claim
- *     ├ *Overlay           screen-resolution canvases (grid, markers): same size at every zoom
+ *     │ ├ PreviewLayer     tiles the queued orders would claim
+ *     │ └ BorderLayer      border parts by stance, the part being dragged, the border hint
+ *     ├ *Overlay           screen-resolution canvases (grid, markers, drag line): same size at every zoom
  *     └ ZoomControls
  *
  * To add a map-space layer, add a component under MapSpace that reads useMapData(). To add
  * something drawn at screen resolution, add an overlay that renders <ScreenCanvas draw={...} />.
  * Tunable numbers live in map/constants.ts; viewport maths in map/viewport.ts.
  */
+import { useMemo } from 'react';
 import type { Game } from 'rust_simulator';
 import type { CityInfo, EmpireInfo, Order } from './types';
 import { MapProvider } from './map/MapProvider';
@@ -23,6 +25,10 @@ import { ZoomControls } from './map/components/ZoomControls';
 import { TerrainLayer } from './map/layers/TerrainLayer';
 import { ColorLayer } from './map/layers/ColorLayer';
 import { PreviewLayer } from './map/layers/PreviewLayer';
+import { BorderLayer } from './map/layers/BorderLayer';
+import { BorderDragOverlay } from './map/overlays/BorderDragOverlay';
+import { useBorderDrag } from './map/hooks/useBorderDrag';
+import type { BorderPart } from './map/borderParts';
 import { ControlGridOverlay } from './map/overlays/ControlGridOverlay';
 import { OrderMarkersOverlay } from './map/overlays/OrderMarkersOverlay';
 import { CityMarkersOverlay } from './map/overlays/CityMarkersOverlay';
@@ -46,22 +52,41 @@ interface GameMapProps {
     onAnimationDone: () => void;
     onTileClick: (tile: number) => void;
     onTileHover: (tile: number | null) => void;
+    /** The player's seat (border selection works on their border). */
+    seat: number;
+    /** Border tool active: dragging along the border selects a part instead of panning. */
+    selectingBorder: boolean;
+    borderParts: BorderPart[];
+    selectedPartId: number | null;
+    onBorderDrawn: (tiles: number[]) => void;
 }
+
+const NO_TILES = new Uint32Array();
 
 function GameMap(props: GameMapProps) {
     const { game, memory, revision, layer, empires, cities, queue, previewTiles, animation } = props;
+    const { seat, selectingBorder, borderParts, selectedPartId } = props;
+    const { api: borderDrag, preview: drag } = useBorderDrag(game, seat, selectingBorder, props.onBorderDrawn);
+    // The whole border, shown faintly while selecting so the player sees where to drag.
+    const border = useMemo(
+        () => (selectingBorder ? game.border_tiles(seat) : NO_TILES),
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+        [game, seat, selectingBorder, revision]);
+
     return (
         <MapProvider game={game} memory={memory} revision={revision}>
-            <MapViewport onTileClick={props.onTileClick} onTileHover={props.onTileHover}>
+            <MapViewport onTileClick={props.onTileClick} onTileHover={props.onTileHover} borderDrag={borderDrag}>
                 <MapSpace>
                     <TerrainLayer />
                     <ColorLayer layer={layer} empires={empires} animation={animation}
                         onAnimationDone={props.onAnimationDone} />
                     <PreviewLayer tiles={previewTiles} />
+                    <BorderLayer border={border} parts={borderParts} selectedId={selectedPartId} drag={drag} />
                 </MapSpace>
                 {layer === 'control' && !animation && <ControlGridOverlay />}
                 <OrderMarkersOverlay queue={queue} />
                 <CityMarkersOverlay cities={cities} empires={empires} />
+                {drag && <BorderDragOverlay drag={drag} />}
                 <ZoomControls />
             </MapViewport>
         </MapProvider>

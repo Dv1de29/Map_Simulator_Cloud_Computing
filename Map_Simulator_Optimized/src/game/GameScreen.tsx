@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Game } from 'rust_simulator';
 
 import { useSettingsController, useSettingsSelector } from '../context/Context';
@@ -7,11 +7,15 @@ import { INITIAL_SETTINGS } from '../assets/initials';
 import { SlidersSettings, type SettingsValue, type TerrainKey } from '../types/types';
 import Slider from '../components/Slider';
 import GameMap, { type MapLayerMode } from './GameMap';
+import { addBorderPart, STANCE_COLOR, STANCES, type BorderPart } from './map/borderParts';
 import { coords, describeOrder, describeResult, describeTile } from './describe';
 import type {
-    CityInfo, EmpireInfo, GameSetup, Order, OrderReport, PreviewResult, RulesInfo, TileInfo, TurnResult,
+    CityInfo, EmpireInfo, GameSetup, Order, OrderReport, PreviewResult, RulesInfo, Stance, TileInfo, TurnResult,
 } from './types';
 import '../styles/GameScreen.css';
+
+/** Orders shown while the order list is collapsed (the most recent ones). */
+const COLLAPSED_ORDERS = 5;
 
 const PLAYER_SEAT = 0;
 const SAVE_KEY = 'mapsim.savedGame';
@@ -23,7 +27,7 @@ const MAPS: [string, string][] = [
 ];
 const TERRAINS: TerrainKey[] = ['plain', 'forest', 'river', 'desert', 'water', 'mountain', 'ice'];
 
-type Tool = 'capital' | 'expand' | 'city';
+type Tool = 'capital' | 'border' | 'city';
 
 interface SetupForm {
     map: string;
@@ -50,9 +54,15 @@ function GameScreen() {
     const [error, setError] = useState<string | null>(null);
 
     const [tool, setTool] = useState<Tool>('capital');
-    // Budget for the next Expand click; capped by the gold left, so the default means "all of it".
+    // Gold cap for this turn's expansion; capped by the gold left, so the default means "all of it".
     const [budget, setBudget] = useState(Number.MAX_SAFE_INTEGER);
+    // Capital and city orders. Border parts and the Expand order are kept separately (below).
     const [queue, setQueue] = useState<Order[]>([]);
+    const [ordersExpanded, setOrdersExpanded] = useState(false);
+    // Border parts marked this turn; they're turned into orders and cleared after the turn.
+    const [parts, setParts] = useState<BorderPart[]>([]);
+    const [selectedPartId, setSelectedPartId] = useState<number | null>(null);
+    const nextPartId = useRef(1);
     const [preview, setPreview] = useState<{ result: PreviewResult | null; tiles: Uint32Array }>(
         { result: null, tiles: new Uint32Array() });
     const [lastTurn, setLastTurn] = useState<{ result: TurnResult; orders: Order[] } | null>(null);
@@ -81,33 +91,62 @@ function GameScreen() {
     // Gold usable this turn: income is collected before orders are paid for.
     const available = me ? me.treasury + me.income : 0;
     const cityCost = info?.rules.rules.city_cost ?? 0;
-    const reserved = queue.reduce((sum, o) =>
-        sum + ('Expand' in o ? o.Expand.budget : 'BuildCity' in o ? cityCost : 0), 0);
+    const cityGold = queue.filter(o => 'BuildCity' in o).length * cityCost;
+    const expandMax = Math.max(0, available - cityGold);
+    const hasAttack = parts.some(p => p.stance === 'Attack');
+    const expandBudget = hasAttack ? Math.min(budget, expandMax) : 0;
+    const reserved = cityGold + expandBudget;
     const remaining = Math.max(0, available - reserved);
+    const selectedPart = parts.find(p => p.id === selectedPartId) ?? null;
 
-    // Re-run the preview whenever the queue changes.
+    // Everything sent for this turn: capital/cities, then the border parts, then one Expand that
+    // grows from the Attack parts.
+    const orders = useMemo<Order[]>(() => [
+        ...queue,
+        ...parts.map(p => ({ SetBorder: { tiles: p.tiles, stance: p.stance } })),
+        ...(hasAttack ? [{ Expand: { budget: expandBudget } }] : []),
+    ], [queue, parts, hasAttack, expandBudget]);
+
+    // Re-run the preview whenever the orders change.
     useEffect(() => {
         if (!game || game.is_over()) return;
         try {
-            const result = JSON.parse(game.preview(PLAYER_SEAT, JSON.stringify(queue))) as PreviewResult;
+            const result = JSON.parse(game.preview(PLAYER_SEAT, JSON.stringify(orders))) as PreviewResult;
             setPreview({ result, tiles: game.preview_claims() });
         } catch (e) {
             console.warn('Preview failed', e);
             setPreview({ result: null, tiles: new Uint32Array() });
         }
-    }, [game, queue, revision]);
+    }, [game, orders, revision]);
 
     // Default tool follows the game phase.
     useEffect(() => {
-        setTool(hasCapital ? 'expand' : 'capital');
+        setTool(hasCapital ? 'border' : 'capital');
     }, [hasCapital]);
+
+    // A new border part starts as Attack and becomes the selected part.
+    const onBorderDrawn = useCallback((tiles: number[]) => {
+        const id = nextPartId.current++;
+        setParts(ps => addBorderPart(ps, { id, tiles, stance: 'Attack' }));
+        setSelectedPartId(id);
+    }, []);
+
+    const setStance = (stance: Stance) => {
+        setParts(ps => ps.map(p => (p.id === selectedPartId ? { ...p, stance } : p)));
+    };
+
+    const clearTurnOrders = () => {
+        setQueue([]);
+        setParts([]);
+        setSelectedPartId(null);
+    };
 
     useEffect(() => () => gameRef.current?.free(), []);
 
     const replaceGame = (next: Game) => {
         gameRef.current?.free();
         gameRef.current = next;
-        setQueue([]);
+        clearTurnOrders();
         setLastTurn(null);
         setAnimation(null);
         setHover(null);
@@ -138,11 +177,10 @@ function GameScreen() {
     const playTurn = () => {
         if (!game) return;
         try {
-            const orders = queue;
             const result = JSON.parse(game.play_turn(JSON.stringify([[PLAYER_SEAT, orders]]))) as TurnResult;
             setLastTurn({ result, orders });
             setAnimation(game.claims());
-            setQueue([]);
+            clearTurnOrders(); // border parts last one turn
             bump();
         } catch (e) {
             setError(String(e));
@@ -153,10 +191,9 @@ function GameScreen() {
         if (!game || game.is_over()) return;
         if (tool === 'capital') {
             setQueue(q => [...q.filter(o => !('PlaceCapital' in o)), { PlaceCapital: { tile } }]);
-        } else if (tool === 'expand') {
-            const amount = Math.min(budget, remaining);
-            if (amount <= 0) return setError('No gold left this turn for another expansion.');
-            setQueue(q => [...q, { Expand: { target: tile, budget: amount } }]);
+        } else if (tool === 'border') {
+            // A click (not a drag) selects the part under it, or clears the selection.
+            setSelectedPartId(parts.find(p => p.tiles.includes(tile))?.id ?? null);
         } else {
             setQueue(q => [...q, { BuildCity: { tile } }]);
         }
@@ -291,8 +328,8 @@ function GameScreen() {
                                     Place capital
                                 </button>
                             )}
-                            <button disabled={!hasCapital} className={tool === 'expand' ? 'active' : ''} onClick={() => setTool('expand')}>
-                                Expand
+                            <button disabled={!hasCapital} className={tool === 'border' ? 'active' : ''} onClick={() => setTool('border')}>
+                                Border
                             </button>
                             <button disabled={!hasCapital} className={tool === 'city' ? 'active' : ''} onClick={() => setTool('city')}>
                                 Build city ({cityCost})
@@ -300,13 +337,13 @@ function GameScreen() {
                         </div>
                         <p className="hint">
                             {tool === 'capital' && 'Click a land tile to place your capital. It claims the area around it for free.'}
-                            {tool === 'expand' && 'Click where to grow toward. The cheapest path is claimed first, then the area around it.'}
+                            {tool === 'border' && 'Drag along your border from one point to another to mark a part of it, then pick its stance under the map. Expansion grows only from Attack parts. Click a part to select it; drag elsewhere to pan.'}
                             {tool === 'city' && 'Click a tile in your territory. Each city adds income every turn.'}
                         </p>
-                        {tool === 'expand' && (
+                        {hasCapital && (
                             <div className="sliders">
-                                <Slider label="Budget per expansion" value={Math.min(budget, Math.max(remaining, 1))}
-                                    min={1} max={Math.max(remaining, 1)} onChange={setBudget} />
+                                <Slider label="Expansion gold cap" value={Math.min(budget, Math.max(expandMax, 1))}
+                                    min={1} max={Math.max(expandMax, 1)} onChange={setBudget} />
                             </div>
                         )}
                         <div className="gold-line">
@@ -314,23 +351,47 @@ function GameScreen() {
                         </div>
 
                         <ul className="queue">
-                            {queue.length === 0 && <li className="empty">No orders queued.</li>}
-                            {queue.map((order, i) => {
+                            {orders.length === 0 && <li className="empty">No orders queued.</li>}
+                            {orders.length > COLLAPSED_ORDERS && (
+                                <li className="more">
+                                    <button className="link" onClick={() => setOrdersExpanded(x => !x)}>
+                                        {ordersExpanded
+                                            ? 'Show only the latest ' + COLLAPSED_ORDERS
+                                            : `Show all ${orders.length} orders (${orders.length - COLLAPSED_ORDERS} hidden)`}
+                                    </button>
+                                </li>
+                            )}
+                            {orders.map((order, i) => {
+                                // Collapsed: only the most recent orders (the end of the list).
+                                if (!ordersExpanded && i < orders.length - COLLAPSED_ORDERS) return null;
                                 const report = previewReports.get(i);
                                 const status = report ? describeResult(report) : null;
+                                // Where the order comes from, to remove it (Expand follows the Attack parts).
+                                const part = i >= queue.length ? parts[i - queue.length] : undefined;
+                                const remove = i < queue.length
+                                    ? () => setQueue(q => q.filter((_, j) => j !== i))
+                                    : part ? () => {
+                                        setParts(ps => ps.filter(p => p.id !== part.id));
+                                        if (selectedPartId === part.id) setSelectedPartId(null);
+                                    } : null;
                                 return (
-                                    <li key={i}>
+                                    <li key={part ? `part${part.id}` : i}
+                                        className={part && part.id === selectedPartId ? 'selected' : ''}
+                                        onClick={part ? () => setSelectedPartId(part.id) : undefined}>
                                         <div>
-                                            <div>{describeOrder(order, width)}</div>
+                                            <div>
+                                                {part && <i className="swatch" style={{ background: STANCE_COLOR[part.stance] }} />}
+                                                {describeOrder(order, width)}
+                                            </div>
                                             {status && <div className={status.ok ? 'ok' : 'bad'}>{status.text}</div>}
                                         </div>
-                                        <button onClick={() => setQueue(q => q.filter((_, j) => j !== i))}>✕</button>
+                                        {remove && <button onClick={e => { e.stopPropagation(); remove(); }}>✕</button>}
                                     </li>
                                 );
                             })}
                         </ul>
                         <button className="primary" disabled={animation !== null} onClick={playTurn}>
-                            Play turn {queue.length === 0 ? '(pass)' : ''}
+                            Play turn {orders.length === 0 ? '(pass)' : ''}
                         </button>
                     </>
                 )}
@@ -390,11 +451,30 @@ function GameScreen() {
                     cities={info.cities}
                     queue={queue}
                     previewTiles={preview.tiles}
+                    seat={PLAYER_SEAT}
+                    selectingBorder={tool === 'border' && hasCapital && !game.is_over()}
+                    borderParts={parts}
+                    selectedPartId={selectedPartId}
+                    onBorderDrawn={onBorderDrawn}
                     animation={animation}
                     onAnimationDone={() => setAnimation(null)}
                     onTileClick={onTileClick}
                     onTileHover={onTileHover}
                 />
+                <div className="stance-row">
+                    <span className="stance-label">
+                        {selectedPart ? `Border part · ${selectedPart.tiles.length} tiles` : 'Select a border part'}
+                    </span>
+                    {STANCES.map(stance => (
+                        <button key={stance}
+                            className={selectedPart?.stance === stance ? 'active' : ''}
+                            style={{ '--stance': STANCE_COLOR[stance] } as React.CSSProperties}
+                            disabled={!selectedPart}
+                            onClick={() => setStance(stance)}>
+                            {stance}
+                        </button>
+                    ))}
+                </div>
             </aside>
         </div>
     );

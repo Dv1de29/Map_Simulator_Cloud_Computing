@@ -3,7 +3,7 @@ import { fitSize, type Size } from '../viewport';
 
 /**
  * Measures the frame element and fits a map of mapWidth × mapHeight tiles inside it at its exact
- * aspect ratio. Re-measures whenever the frame resizes and calls `onFit` so the caller can reset
+ * aspect ratio. Re-measures whenever the frame resizes and calls `onFit` so the caller can adjust
  * the view.
  */
 export function useFrameFit(

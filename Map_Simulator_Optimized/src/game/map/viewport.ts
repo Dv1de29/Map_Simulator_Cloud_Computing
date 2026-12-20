@@ -45,6 +45,22 @@ export function panView(view: View, dx: number, dy: number, fitted: Size, frame:
     return clampView({ zoom: view.zoom, x: view.x + dx, y: view.y + dy }, fitted, frame);
 }
 
+/** Frame size and the map's size at zoom 1. */
+export interface Layout { frame: Size; fitted: Size }
+
+/** The same view after the frame resized: same zoom (within the new limit), and the map point
+ *  that was at the frame centre stays at the centre. */
+export function keepCentre(view: View, prev: Layout, next: Layout, maxZoom: number): View {
+    const zoom = Math.min(view.zoom, maxZoom);
+    const cx = (prev.frame.width / 2 - view.x) / (prev.fitted.width * view.zoom);
+    const cy = (prev.frame.height / 2 - view.y) / (prev.fitted.height * view.zoom);
+    return clampView({
+        zoom,
+        x: next.frame.width / 2 - cx * next.fitted.width * zoom,
+        y: next.frame.height / 2 - cy * next.fitted.height * zoom,
+    }, next.fitted, next.frame);
+}
+
 /** Tile ↔ frame coordinate conversion for one view. */
 export interface Projection {
     view: View;

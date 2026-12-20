@@ -3,7 +3,8 @@ import type { Game } from 'rust_simulator';
 import { MapDataContext, ViewportContext, type MapData, type Viewport } from './context';
 import { useFrameFit } from './hooks/useFrameFit';
 import {
-    clampView, FIT_VIEW, makeProjection, maxZoomFor, panView, zoomViewAt, type Size, type View,
+    clampView, FIT_VIEW, keepCentre, makeProjection, maxZoomFor, panView, zoomViewAt,
+    type Layout, type Size, type View,
 } from './viewport';
 
 interface MapProviderProps {
@@ -23,9 +24,22 @@ export function MapProvider({ game, memory, revision, children }: MapProviderPro
 
     const frameRef = useRef<HTMLDivElement>(null);
     const [view, setView] = useState<View>(FIT_VIEW);
-    // A resized frame resets to the whole map.
-    const onFit = useCallback((frame: Size, fitted: Size) => setView(clampView(FIT_VIEW, fitted, frame)), []);
+    // First measure: show the whole map. Later resizes keep the zoom and the centre.
+    const lastLayout = useRef<Layout | null>(null);
+    const onFit = useCallback((frame: Size, fitted: Size) => {
+        const prev = lastLayout.current;
+        const next = { frame, fitted };
+        lastLayout.current = next;
+        setView(v => (prev ? keepCentre(v, prev, next, maxZoomFor(fitted, width)) : clampView(FIT_VIEW, fitted, frame)));
+    }, [width]);
     const { frame, fitted } = useFrameFit(frameRef, width, height, onFit);
+
+    // A different game (new game or load) starts at the whole map.
+    const [viewGame, setViewGame] = useState(game);
+    if (viewGame !== game) {
+        setViewGame(game);
+        setView(fitted && frame ? clampView(FIT_VIEW, fitted, frame) : FIT_VIEW);
+    }
 
     const maxZoom = fitted ? maxZoomFor(fitted, width) : 1;
     const projection = useMemo(() => (fitted ? makeProjection(view, fitted, width, height) : null),

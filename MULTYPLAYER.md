@@ -105,7 +105,8 @@ Randomness, if we ever need it, comes from a PRNG seeded with `hash(gameId, turn
 | Order | Parameters | Notes |
 |---|---|---|
 | `PlaceCapital` | tile | Turn 0 only |
-| `Expand` | target tile, budget | Claims tiles along cheapest frontier toward target; cost = effective terrain path cost. Enemy tiles allowed only at war (with defence multiplier) |
+| `SetBorder` | border tiles, stance (Attack / Defend / Hold) | Marks a part of the empire's border for this turn. Expand grows from Attack parts; Defend and Hold are not implemented yet |
+| `Expand` | budget (one per turn) | Claims tiles cheapest first from the Attack border parts until the budget is spent; cost = effective terrain path cost. Enemy tiles allowed only at war (with defence multiplier) |
 | `BuildCity` | tile | Owned, liveable tile; extends vision and income radius |
 | `ImproveEconomy` | city, improvement type | E.g. farm/mine/port; boosts specific resources and may grant cost modifiers |
 | `DeclareWar` | target empire | Effective next turn; not allowed during a truce |
@@ -252,7 +253,8 @@ The terrain never changes during a game, so it is never re-sent. Ownership, citi
   PUT /games/42/turns/12/orders
   {
     "orders": [
-      { "type": "Expand", "target": 51230, "budget": 200 },
+      { "type": "SetBorder", "tiles": [51230, 51231, 51232], "stance": "Attack" },
+      { "type": "Expand", "budget": 200 },
       { "type": "BuildCity", "tile": 48213 }
     ],
     "ready": true
