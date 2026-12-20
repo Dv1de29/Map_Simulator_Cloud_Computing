@@ -12,6 +12,7 @@ use crate::{
     error::EngineError,
     map::Map,
     modifier::{Modifier, effective_costs},
+    rules::Rules,
 };
 
 /// A player's position in the game, `0..player_count`. Also the index into per-player vectors.
@@ -23,7 +24,7 @@ pub type AllianceId = u8;
 pub const MAX_PLAYERS: usize = 8;
 
 /// Prefix byte of `to_bytes`. Bump it whenever the serialized layout changes.
-pub const STATE_FORMAT_VERSION: u8 = 1;
+pub const STATE_FORMAT_VERSION: u8 = 2;
 
 /// Game rules chosen in the lobby; locked once the game starts.
 /// Lobby-only values (turn duration, max players) live on the server, not here.
@@ -42,6 +43,8 @@ pub struct GameSettings {
     /// Captured city weight (in %) at which an empire is eliminated. Rule details TBD.
     pub capture_threshold: u32,
     pub starting_treasury: u32,
+    /// Economy numbers (income, prices). See `rules.rs`.
+    pub rules: Rules,
 }
 
 impl GameSettings {
@@ -56,7 +59,8 @@ impl GameSettings {
             proposal_expiry_turns: 3,
             max_alliance_size: (players / 2).max(2) as u8,
             capture_threshold: 100,
-            starting_treasury: 0,
+            starting_treasury: 100,
+            rules: Rules::default(),
         }
     }
 
@@ -147,6 +151,8 @@ pub struct GameState {
     settings: GameSettings,
     turn: u32,
     seed: u64,
+    /// Seats that won. Empty while the game is running.
+    winners: Vec<Seat>,
 }
 
 impl GameState {
@@ -195,6 +201,7 @@ impl GameState {
             settings,
             turn: 0,
             seed,
+            winners: Vec::new(),
         };
         state.recompute_effective_costs();
         Ok(state)
@@ -234,6 +241,24 @@ impl GameState {
         &self.cities
     }
 
+    pub fn city(&self, id: CityId) -> Option<&City> {
+        self.cities.iter().find(|c| c.id == id)
+    }
+
+    /// The city standing on `tile`, if any.
+    pub fn city_at(&self, tile: usize) -> Option<&City> {
+        self.cities.iter().find(|c| c.tile as usize == tile)
+    }
+
+    /// Seats that won; empty while the game is running.
+    pub fn winners(&self) -> &[Seat] {
+        &self.winners
+    }
+
+    pub fn is_over(&self) -> bool {
+        !self.winners.is_empty()
+    }
+
     /// Owner of a tile, or `None` if neutral.
     pub fn owner(&self, tile: usize) -> Option<Seat> {
         self.owners[tile].checked_sub(1)
@@ -263,9 +288,13 @@ impl GameState {
 
 }
 
-// Mutators for turn resolution. Unused outside tests until `apply_turn` lands (step 5).
+// Mutators used by turn resolution. Some are only used by later phases (diplomacy, modifiers).
 #[allow(dead_code)]
 impl GameState {
+
+    pub(crate) fn set_winners(&mut self, winners: Vec<Seat>) {
+        self.winners = winners;
+    }
 
     pub(crate) fn set_owner(&mut self, tile: usize, owner: Option<Seat>, dist: u32) {
         self.owners[tile] = owner.map_or(0, |s| s + 1);
@@ -383,6 +412,9 @@ impl GameState {
                     return Err(format!("seat {i}'s capital {capital} isn't one of its cities"));
                 }
             }
+        }
+        if let Some(&bad) = self.winners.iter().find(|&&s| s as usize >= n) {
+            return Err(format!("winner seat {bad} but only {n} players"));
         }
         for (i, city) in self.cities.iter().enumerate() {
             if city.owner as usize >= n || city.tile as usize >= size {
@@ -549,7 +581,7 @@ mod tests {
         assert_eq!(sample_state().state_hash(), GOLDEN_HASH);
     }
 
-    const GOLDEN_HASH: u64 = 1594476510540089900;
+    const GOLDEN_HASH: u64 = 11491020783778954330;
 
     #[test]
     fn from_bytes_rejects_bad_input() {

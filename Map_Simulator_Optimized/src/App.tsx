@@ -6,6 +6,8 @@ import './App.css'
 import { SettingsProvider } from './context/Context'
 import Navbar from './components/Navbar'
 import GamePage from './pages/GamePage'
+import GameScreen from './game/GameScreen'
+import { useSettingsSelector } from './context/Context'
 
 import { STARTING_EMPIRES } from './assets/initials'
 
@@ -22,12 +24,13 @@ function App() {
 
 
 function AppLayout(){
+    const activeMode = useSettingsSelector(state => state.activeMode);
     return (
         <>
             <div className="App">
                 <Navbar />
                 <main className='app-main'>
-                    <GamePage></GamePage>
+                    {activeMode === 'GAME' ? <GameScreen /> : <GamePage />}
                 </main>
             </div>
         </>

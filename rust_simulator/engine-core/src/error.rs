@@ -25,6 +25,9 @@ pub enum EngineError {
     InvalidSetup(String),
     /// A saved game state that can't be loaded: corrupt, wrong format version, or inconsistent.
     InvalidState(String),
+    /// Turn input that can't be resolved at all: unknown or repeated seat, or a finished game.
+    /// (Individual bad orders are rejected in the turn report instead.)
+    InvalidTurn(String),
 }
 
 impl fmt::Display for EngineError {
@@ -49,6 +52,7 @@ impl fmt::Display for EngineError {
             EngineError::UnknownEmpire(id) => write!(f, "empire {id} doesn't exist"),
             EngineError::InvalidSetup(reason) => write!(f, "invalid game setup: {reason}"),
             EngineError::InvalidState(reason) => write!(f, "invalid game state: {reason}"),
+            EngineError::InvalidTurn(reason) => write!(f, "invalid turn: {reason}"),
         }
     }
 }

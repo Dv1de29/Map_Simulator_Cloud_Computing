@@ -16,6 +16,10 @@ function NavBar() {
             {/* Navigation Links */}
             <div className={`nav-links`}>
                 <div 
+                    className={`modes ${activeMode === 'GAME' ? 'active' : ""}`} 
+                    onClick={() => {controller.setActiveMode('GAME')}}
+                >Play</div>
+                <div 
                     className={`modes ${activeMode === 'SIMULATION' ? 'active' : ""}`} 
                     onClick={() => {controller.setActiveMode('SIMULATION')}}
                 >Map</div>

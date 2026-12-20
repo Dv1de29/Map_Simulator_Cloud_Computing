@@ -7,18 +7,24 @@
 
 pub mod cost;
 pub mod error;
+mod expansion;
 pub mod map;
 pub mod modifier;
+pub mod order;
 pub mod pathfinding;
 pub mod resource;
+pub mod rules;
 pub mod state;
 pub mod terrain;
+pub mod turn;
 pub mod world;
 
 pub use cost::{CostTable, MISSING_COST, step_cost};
 pub use error::EngineError;
 pub use map::Map;
 pub use modifier::{Modifier, ModifierSource, effective_costs};
+pub use order::{Event, MAX_ORDERS_PER_TURN, Order, OrderEffect, OrderReport, Rejection};
+pub use rules::{EconomySnapshot, Rules};
 pub use pathfinding::distance_map;
 pub use resource::Resource;
 pub use state::{
@@ -26,6 +32,7 @@ pub use state::{
     PlayerSetup, Relation, STATE_FORMAT_VERSION, Seat,
 };
 pub use terrain::Terrain;
+pub use turn::{TurnOutcome, apply_turn, land_share};
 pub use world::{Empire, World};
 
 /// Default movement cost per terrain, indexed by `Terrain`.

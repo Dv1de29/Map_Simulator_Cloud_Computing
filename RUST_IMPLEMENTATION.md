@@ -147,27 +147,50 @@ pub struct Empire {
 
 > Verified: 55 native tests pass in debug and release, including round-trip (bytes and hash identical), hash changes on any change, a **golden hash** that detects accidental layout or rule changes, rejection of bad and inconsistent input, and the effective-cost formula (design-doc example, order independence, floors, expiry, overflow). No warnings.
 
-## Step 5: orders and `apply_turn` (MVP: `PlaceCapital`, `Expand`)
+## Single-player track (current focus)
 
-**Tasks**
-- `Order` enum and `validate(&GameState, seat, &[Order]) -> Vec<OrderResult>`.
-- `apply_turn(&GameState, &[(seat, Vec<Order>)]) -> (GameState, Vec<Event>)` running the phases in MULTYPLAYER.md §4. MVP phases: Validate → Expansion → Victory check; others are empty stubs to fill in later.
-- **Simultaneous expansion:** all `Expand` orders run through one multi-source priority queue. A contested tile goes to the lowest cost; ties go to initiative order `(seat + turn) % players`.
-- Events record tile claims in claim order (used later for diffs and animation).
-- `PlaceCapital` in turn 0: capitals on the same tile, or overlapping claims, resolve by initiative.
+Single-player runs entirely in the browser: the WASM build calls the same `apply_turn` the server will run later, so nothing here is thrown away when multiplayer starts.
 
-**Done when**
-- Golden tests: scripted multi-turn games on a small map whose final `state_hash` matches stored values.
-- Property test: shuffling the order in which players' orders are passed in doesn't change the result.
+| Step | Work | Status |
+|---|---|---|
+| 5a | Orders, `apply_turn`, economy, cities, victory | ✅ done (not committed yet) |
+| 5c | WASM `Game` API for the frontend | in progress |
+| 5d | Frontend game screen: setup, place capital, queue orders, Play Turn, HUD, victory | in progress |
+| 5b | Computer opponents (bots) | **later**, once the game logic is nearly complete |
+| — | Balance pass on the rule numbers | later (see measurements below) |
 
-## Step 6: views, diffs and hashes
+### Step 5a: orders and `apply_turn` ✅
+
+**Where the rules live** (so later rule changes stay local):
+- [`rules.rs`](rust_simulator/engine-core/src/rules.rs) holds **every gold and city decision**: `income` (from an `EconomySnapshot` gathered in one pass), `expansion_price`, `city_build_cost`, `can_place_capital`. The numbers are in `Rules`, stored in `GameSettings`, so each game keeps the numbers it started with. Changing a rule means editing one function; a rule that needs new inputs adds a field to `EconomySnapshot`.
+- [`order.rs`](rust_simulator/engine-core/src/order.rs): `Order` (`PlaceCapital`, `Expand { target, budget }`, `BuildCity`), `Rejection`, `OrderEffect`, `OrderReport`, `Event`.
+- [`turn.rs`](rust_simulator/engine-core/src/turn.rs): `apply_turn(&GameState, &[(Seat, Vec<Order>)]) -> TurnOutcome { state, reports, events }`. It sequences phases and never prices anything itself.
+- [`expansion.rs`](rust_simulator/engine-core/src/expansion.rs): simultaneous expansion.
+
+**Phases:** Validate → Capitals → Economy (income) → Build (cities) → Expansion → Victory. Diplomacy, modifiers, upkeep and elimination slot in later.
+
+**Decisions made while implementing**
+- **Expansion is a race measured in gold spent.** Every `Expand` order is an agent; the agent that has spent the least acts next (ties: initiative `(seat + turn) % players`, then submission order). A contested tile goes to whoever reaches it more cheaply, not whoever is processed first.
+- **Direction:** an agent claims tiles in order of `path cost + Manhattan distance to target × cheapest terrain cost`. The cheapest path toward the target is claimed first, then the area around it widens.
+- **Water is crossed, never claimed;** the crossing cost is paid on the next land tile. Only neutral tiles are claimed until war exists.
+- **Budgets are capped by the treasury** after city building, in submission order; only gold actually spent is deducted.
+- **A new capital claims a free start area:** every tile within `capital_claim_budget` path cost (a radius, not a gold budget).
+- **Cities can be built on any liveable tile of your territory** without a city (no distance rule). The capital counts as a city for income.
+- **Victory:** alliance (or lone empire) land share ≥ `victory_percent` of liveable tiles; tied top groups all win; finished games reject further turns.
+- Rule defaults: base income 50, 1.5 gold per land tile, 10% of resource values, 25 per city level, city 200 gold, expansion gold = path cost, start radius 150, starting treasury 100. `STATE_FORMAT_VERSION` is now 2.
+
+**Measured** (4 players spending everything each turn): a turn takes **~1 ms** on the 720×360 world map. **Pace is too slow with the defaults:** about 8% territory growth per turn, so after 35 turns each empire holds 1–2% of the world map. Also, without war, 4 empires fill the map and stall below a 40% victory share. Both are balance items for later.
+
+> Verified: 75 native tests pass in debug and release, including capitals, income, treasury caps, direction, water crossing, contested tiles with rotating initiative, cost-based priority, cities, victory (solo and alliance), bad input, a scripted 3-player game pinned by a **golden hash**, and a check that the order seats are submitted in doesn't change the result.
+
+## Step 6: views, diffs and hashes (multiplayer)
 
 - `view_for(&GameState, &[Event], seat) -> (View, Diff)`. With fog off, the whole map is visible.
 - `apply_diff(&mut View, &Diff)` on the client.
 - `view_hash(&View) -> u64`.
 - **Done when** a test proves `apply_diff(view_n, diff_n) == view_for(state_n+1)` for every seat over a scripted game.
 
-## Step 7: server build and cross-target check
+## Step 7: server build and cross-target check (multiplayer)
 
 - `engine-node` crate: thin `wasm-bindgen` bindings for Node (`wasm-pack build --target nodejs`), single-threaded, no thread flags. It exposes `apply_turn(stateBytes, ordersJson) -> { stateBytes, diffs, hash }`.
 - **Cross-target test:** the golden scenarios produce the same `state_hash` natively and in the Node WASM build.

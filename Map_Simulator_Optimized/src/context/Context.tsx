@@ -57,7 +57,7 @@ interface SettingsState{
         y: number,
     } | null,
 
-    activeMode: "SIMULATION" | "EDITOR",
+    activeMode: "SIMULATION" | "EDITOR" | "GAME",
     activePainting: "MAP" | "RESOURCE",
 }
 
@@ -444,7 +444,7 @@ class SettingsStore{
         this.emitChange();
     }
 
-    setActiveMode(activeMode: 'SIMULATION' | "EDITOR"){
+    setActiveMode(activeMode: 'SIMULATION' | "EDITOR" | "GAME"){
         this.state = {
             ...this.state,
             activeMode: activeMode,

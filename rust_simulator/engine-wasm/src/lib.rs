@@ -2,6 +2,9 @@
 //! Game rules live in `engine_core`; this crate only adapts them for the frontend.
 
 mod colors;
+mod game;
+
+pub use game::Game;
 
 use engine_core::{CostTable, EngineError, MISSING_COST, Resource, Terrain};
 use rayon::prelude::*;

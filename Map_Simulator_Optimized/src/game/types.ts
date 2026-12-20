@@ -1,0 +1,99 @@
+// TypeScript mirrors of the JSON exchanged with the WASM `Game` (rust_simulator/engine-wasm/src/game.rs).
+// Rust enums use serde's default external tagging: `{ "Expand": { target, budget } }`,
+// unit variants are plain strings ("NotEnoughGold"), and `Result` is `{ Ok: ... } | { Err: ... }`.
+
+export type Order =
+    | { PlaceCapital: { tile: number } }
+    | { Expand: { target: number; budget: number } }
+    | { BuildCity: { tile: number } };
+
+export type Rejection =
+    | 'OutOfBounds'
+    | 'NotLiveable'
+    | { TileOwned: { owner: number } }
+    | 'NotYourTile'
+    | 'CityExists'
+    | 'NoCapital'
+    | 'AlreadyHasCapital'
+    | 'NotEnoughGold'
+    | 'ZeroBudget'
+    | 'TooManyOrders'
+    | 'Eliminated';
+
+export type OrderEffect =
+    | { CapitalPlaced: { city: number } }
+    | { CityBuilt: { city: number; gold_spent: number } }
+    | { Expanded: { budget: number; gold_spent: number; tiles_claimed: number } };
+
+export interface OrderReport {
+    seat: number;
+    index: number;
+    result: { Ok: OrderEffect } | { Err: Rejection };
+}
+
+export type GameEvent =
+    | { Income: { seat: number; amount: number } }
+    | { CapitalPlaced: { seat: number; tile: number; city: number } }
+    | { CityBuilt: { seat: number; tile: number; city: number } }
+    | { Victory: { seats: number[] } };
+
+export interface TurnResult {
+    turn: number;
+    reports: OrderReport[];
+    events: GameEvent[];
+    tilesClaimed: number;
+    winners: number[];
+}
+
+export interface PreviewResult {
+    reports: OrderReport[];
+    tilesClaimed: number;
+}
+
+export interface EmpireInfo {
+    seat: number;
+    color: number;
+    treasury: number;
+    income: number;
+    landTiles: number;
+    landShare: number;
+    capitalTile: number | null;
+    cities: number;
+    eliminated: boolean;
+}
+
+export interface CityInfo {
+    id: number;
+    tile: number;
+    owner: number;
+    level: number;
+    isCapital: boolean;
+}
+
+export interface TileInfo {
+    terrain: string;
+    resource: string;
+    resourceValue: number;
+    owner: number | null;
+    city: number | null;
+}
+
+export interface RulesInfo {
+    victoryPercent: number;
+    rules: {
+        base_income: number;
+        tile_income_per_100: number;
+        resource_income_pct: number;
+        city_income: number;
+        city_cost: number;
+        expansion_price_pct: number;
+        capital_claim_budget: number;
+    };
+}
+
+export interface GameSetup {
+    players: { color: number; costs: number[] }[];
+    victoryPercent?: number;
+    startingTreasury?: number;
+    seed?: number;
+}
