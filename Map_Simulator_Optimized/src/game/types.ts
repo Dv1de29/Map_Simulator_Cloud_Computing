@@ -123,7 +123,7 @@ export interface RulesInfo {
 }
 
 export interface GameSetup {
-    players: { color: number; costs: number[] }[];
+    players: { color: number; costs: number[]; startTiles?: number }[];
     victoryPercent?: number;
     startingTreasury?: number;
     startingArmy?: number;

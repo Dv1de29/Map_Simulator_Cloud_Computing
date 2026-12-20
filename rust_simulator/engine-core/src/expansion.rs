@@ -16,7 +16,8 @@
 //!
 //! A claim costs gold (`rules::expansion_price`) **and** army (`rules::expansion_army_price`),
 //! both from the path cost; an `Expand` stops when either runs out. A new capital's starting
-//! claim is free and limited by path cost instead (`Limit::Radius`).
+//! claim is free and limited by path cost (`Limit::Radius`) or by a number of tiles, claimed
+//! cheapest first (`Limit::Tiles`).
 
 use std::{cmp::Reverse, collections::BinaryHeap, collections::BTreeMap};
 
@@ -44,6 +45,8 @@ pub(crate) enum Limit {
     Spend { gold: u32, army: u32 },
     /// Claim every reachable tile within this path cost, for free (a new capital's start area).
     Radius(u32),
+    /// Claim this many tiles, cheapest first, for free (a new capital's chosen start size).
+    Tiles(u32),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -136,6 +139,7 @@ impl Agent {
                 (price.0 <= gold - self.spent && price.1 <= army - self.army_spent).then_some(price)
             }
             Limit::Radius(radius) => (g <= u64::from(radius)).then_some((0, 0)),
+            Limit::Tiles(tiles) => (self.claimed < tiles).then_some((0, 0)),
         }
     }
 
@@ -184,7 +188,7 @@ impl Agent {
             self.army_spent += army;
             self.progress = match self.limit {
                 Limit::Spend { .. } => u64::from(self.spent),
-                Limit::Radius(_) => g,
+                Limit::Radius(_) | Limit::Tiles(_) => g,
             };
             self.claimed += 1;
             events.push(Event::TileClaimed { seat: self.seat, tile: tile as u32 });

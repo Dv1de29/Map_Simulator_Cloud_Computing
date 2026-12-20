@@ -2,42 +2,26 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Game } from 'rust_simulator';
 
 import { useSettingsController, useSettingsSelector } from '../context/Context';
-import { fetchMap, formatSettings, hexToColorInt } from '../assets/utils';
-import { INITIAL_SETTINGS } from '../assets/initials';
-import { SlidersSettings, type SettingsValue, type TerrainKey } from '../types/types';
 import Slider from '../components/Slider';
 import GameMap, { type MapLayerMode } from './GameMap';
 import { addBorderPart, STANCE_COLOR, STANCES, type BorderPart } from './map/borderParts';
-import { coords, describeOrder, describeResult, describeTile } from './describe';
+import { colorIntToHex, coords, describeOrder, describeResult, describeTile } from './describe';
 import type {
-    CityInfo, EmpireInfo, GameSetup, Order, OrderReport, PreviewResult, RulesInfo, Stance, TileInfo, TurnResult,
+    CityInfo, EmpireInfo, Order, OrderReport, PreviewResult, RulesInfo, Stance, TileInfo, TurnResult,
 } from './types';
+import SetupScreen, { type StartedGame } from './setup/SetupScreen';
+import { decodeSave, encodeSave, SAVE_FILE_EXTENSION } from './io/saveFile';
+import { downloadFile, fileSafe, pickTextFile } from './io/files';
+import { initialSetupForm, type SetupForm } from './setup/drafts';
 import '../styles/GameScreen.css';
 
 /** Orders shown while the order list is collapsed (the most recent ones). */
 const COLLAPSED_ORDERS = 5;
 
-const PLAYER_SEAT = 0;
 const SAVE_KEY = 'mapsim.savedGame';
 
-const MAPS: [string, string][] = [
-    ['europe', 'Europe'], ['world', 'World'], ['africa', 'Africa'], ['east_asia', 'East Asia'],
-    ['middle_east', 'Middle East'], ['south_america', 'South America'],
-    ['west_mediteranean', 'West Mediterranean'], ['scandinavia', 'Scandinavia'],
-];
-const TERRAINS: TerrainKey[] = ['plain', 'forest', 'river', 'desert', 'water', 'mountain', 'ice'];
-
-type Tool = 'capital' | 'border' | 'city';
-
-interface SetupForm {
-    map: string;
-    name: string;
-    color: string;
-    costs: SettingsValue;
-    victoryPercent: number;
-    startingTreasury: number;
-    startingArmy: number;
-}
+/** The active map tool; null = none (the map only pans, zooms and shows tile info). */
+type Tool = 'capital' | 'border' | 'city' | null;
 
 function GameScreen() {
     const isSystemReady = useSettingsSelector(s => s.isSystemReady);
@@ -46,12 +30,10 @@ function GameScreen() {
 
     const gameRef = useRef<Game | null>(null);
     const [revision, setRevision] = useState(0);
-    const [setup, setSetup] = useState<SetupForm>({
-        map: 'europe', name: 'My Empire', color: '#E0442B', costs: INITIAL_SETTINGS,
-        victoryPercent: 40, startingTreasury: 100, startingArmy: 50,
-    });
-    const [empireName, setEmpireName] = useState('My Empire');
-    const [loading, setLoading] = useState(false);
+    const [setupForm, setSetupForm] = useState<SetupForm>(initialSetupForm);
+    // Empire names by seat (the engine doesn't store names) and the seat you play.
+    const [names, setNames] = useState<string[]>([]);
+    const [playerSeat, setPlayerSeat] = useState(0);
     const [error, setError] = useState<string | null>(null);
 
     const [tool, setTool] = useState<Tool>('capital');
@@ -87,7 +69,7 @@ function GameScreen() {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [game, revision]);
 
-    const me = info?.empires[PLAYER_SEAT];
+    const me = info?.empires[playerSeat];
     const hasCapital = me?.capitalTile != null;
     // Gold usable this turn: income is collected before orders are paid for.
     const available = me ? me.treasury + me.income : 0;
@@ -114,13 +96,13 @@ function GameScreen() {
     useEffect(() => {
         if (!game || game.is_over()) return;
         try {
-            const result = JSON.parse(game.preview(PLAYER_SEAT, JSON.stringify(orders))) as PreviewResult;
+            const result = JSON.parse(game.preview(playerSeat, JSON.stringify(orders))) as PreviewResult;
             setPreview({ result, tiles: game.preview_claims() });
         } catch (e) {
             console.warn('Preview failed', e);
             setPreview({ result: null, tiles: new Uint32Array() });
         }
-    }, [game, orders, revision]);
+    }, [game, orders, revision, playerSeat]);
 
     // Default tool follows the game phase.
     useEffect(() => {
@@ -156,32 +138,17 @@ function GameScreen() {
         bump();
     };
 
-    const startGame = async () => {
-        setLoading(true);
+    const startGame = ({ game: next, names: seatNames, playerSeat }: StartedGame) => {
         setError(null);
-        try {
-            const mapText = await fetchMap(setup.map);
-            if (!mapText) throw new Error(`Couldn't load map "${setup.map}"`);
-            const gameSetup: GameSetup = {
-                players: [{ color: hexToColorInt(setup.color) >>> 0, costs: Array.from(formatSettings(setup.costs)) }],
-                victoryPercent: setup.victoryPercent,
-                startingTreasury: setup.startingTreasury,
-                startingArmy: setup.startingArmy,
-                seed: Math.floor(Math.random() * 2 ** 31),
-            };
-            setEmpireName(setup.name || 'My Empire');
-            replaceGame(Game.new(mapText, undefined, JSON.stringify(gameSetup)));
-        } catch (e) {
-            setError(String(e));
-        } finally {
-            setLoading(false);
-        }
+        setNames(seatNames);
+        setPlayerSeat(playerSeat);
+        replaceGame(next);
     };
 
     const playTurn = () => {
         if (!game) return;
         try {
-            const result = JSON.parse(game.play_turn(JSON.stringify([[PLAYER_SEAT, orders]]))) as TurnResult;
+            const result = JSON.parse(game.play_turn(JSON.stringify([[playerSeat, orders]]))) as TurnResult;
             setLastTurn({ result, orders });
             setAnimation(game.claims());
             clearTurnOrders(); // border parts last one turn
@@ -191,14 +158,17 @@ function GameScreen() {
         }
     };
 
+    // Clicking the active tool's button deselects it.
+    const toggleTool = (next: Exclude<Tool, null>) => setTool(t => (t === next ? null : next));
+
     const onTileClick = (tile: number) => {
-        if (!game || game.is_over()) return;
+        if (!game || game.is_over() || tool === null) return;
         if (tool === 'capital') {
             setQueue(q => [...q.filter(o => !('PlaceCapital' in o)), { PlaceCapital: { tile } }]);
         } else if (tool === 'border') {
             // A click (not a drag) selects the part under it, or clears the selection.
             setSelectedPartId(parts.find(p => p.tiles.includes(tile))?.id ?? null);
-        } else {
+        } else if (tool === 'city') {
             setQueue(q => [...q, { BuildCity: { tile } }]);
         }
         setError(null);
@@ -209,15 +179,18 @@ function GameScreen() {
         setHover({ tile, info: JSON.parse(game.tile_json(tile)) as TileInfo });
     };
 
+    const openSave = (text: string) => {
+        const loaded = decodeSave(text);
+        setNames(loaded.names);
+        setPlayerSeat(loaded.playerSeat);
+        replaceGame(loaded.game);
+        setError(null);
+    };
+
     const saveGame = () => {
         if (!game) return;
-        const bytes = game.save();
-        let binary = '';
-        for (let i = 0; i < bytes.length; i += 0x8000) {
-            binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-        }
         try {
-            localStorage.setItem(SAVE_KEY, JSON.stringify({ name: empireName, data: btoa(binary) }));
+            localStorage.setItem(SAVE_KEY, encodeSave(game, names, playerSeat));
             setError(null);
         } catch (e) {
             setError(`Couldn't save: ${e}`);
@@ -228,13 +201,25 @@ function GameScreen() {
         const saved = localStorage.getItem(SAVE_KEY);
         if (!saved) return setError('No saved game found.');
         try {
-            const { name, data } = JSON.parse(saved) as { name: string; data: string };
-            const binary = atob(data);
-            const bytes = Uint8Array.from(binary, c => c.charCodeAt(0));
-            setEmpireName(name);
-            replaceGame(Game.load(bytes));
+            openSave(saved);
         } catch (e) {
-            setError(`Couldn't load: ${e}`);
+            setError(`Couldn't load: ${e instanceof Error ? e.message : e}`);
+        }
+    };
+
+    const exportSave = () => {
+        if (!game) return;
+        const name = fileSafe(names[playerSeat] || 'game');
+        downloadFile(`${name}-turn${game.turn()}${SAVE_FILE_EXTENSION}`, encodeSave(game, names, playerSeat));
+    };
+
+    const importSave = async () => {
+        const text = await pickTextFile('.json,application/json');
+        if (text === null) return;
+        try {
+            openSave(text);
+        } catch (e) {
+            setError(`Couldn't import save: ${e instanceof Error ? e.message : e}`);
         }
     };
 
@@ -243,61 +228,15 @@ function GameScreen() {
     // ------------------------------------------------------------------ setup screen
     if (!game || !info || !me) {
         return (
-            <div className="game-page play-page">
-                <aside className="settings-aside game-sidebar">
-                    <h2>New game</h2>
-                    <label className="field">
-                        <span>Map</span>
-                        <select value={setup.map} onChange={e => setSetup({ ...setup, map: e.target.value })}>
-                            {MAPS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-                        </select>
-                    </label>
-                    <label className="field">
-                        <span>Empire name</span>
-                        <input value={setup.name} onChange={e => setSetup({ ...setup, name: e.target.value })} />
-                    </label>
-                    <label className="field">
-                        <span>Colour</span>
-                        <input type="color" value={setup.color} onChange={e => setSetup({ ...setup, color: e.target.value })} />
-                    </label>
-
-                    <h3>Terrain costs</h3>
-                    <p className="hint">Gold to expand onto each terrain. Fixed for the whole game.</p>
-                    <div className="sliders">
-                        {TERRAINS.map(key => (
-                            <Slider key={key} label={SlidersSettings[key].label} value={setup.costs[key]}
-                                min={SlidersSettings[key].min} max={SlidersSettings[key].max}
-                                onChange={v => setSetup({ ...setup, costs: { ...setup.costs, [key]: v } })} />
-                        ))}
-                    </div>
-
-                    <h3>Game settings</h3>
-                    <div className="sliders">
-                        <Slider label="Victory: % of land" value={setup.victoryPercent} min={1} max={100}
-                            onChange={v => setSetup({ ...setup, victoryPercent: v })} />
-                        <Slider label="Starting gold" value={setup.startingTreasury} min={0} max={5000} step={50}
-                            onChange={v => setSetup({ ...setup, startingTreasury: v })} />
-                        <Slider label="Starting army" value={setup.startingArmy} min={0} max={1000} step={10}
-                            onChange={v => setSetup({ ...setup, startingArmy: v })} />
-                    </div>
-                    <p className="hint">Single player for now: computer opponents come later.</p>
-
-                    <button className="primary" disabled={loading} onClick={startGame}>
-                        {loading ? 'Loading…' : 'Start game'}
-                    </button>
-                    <button className="secondary" onClick={loadGame}>Load saved game</button>
-                    {error && <p className="error">{error}</p>}
-                </aside>
-                <aside className="map-aside game-placeholder">
-                    <p>Choose your settings and start a game.</p>
-                </aside>
-            </div>
+            <SetupScreen form={setupForm} setForm={setSetupForm} memory={memory}
+                onStart={startGame} onLoad={loadGame} onImportSave={importSave} loadError={error} />
         );
     }
 
     // ------------------------------------------------------------------ game screen
     const width = game.width();
-    const won = info.winners.includes(PLAYER_SEAT);
+    const empireName = names[playerSeat] || `Empire ${playerSeat + 1}`;
+    const won = info.winners.includes(playerSeat);
     const previewReports = new Map<number, OrderReport>(
         (preview.result?.reports ?? []).map(r => [r.index, r]));
 
@@ -305,7 +244,7 @@ function GameScreen() {
         <div className="game-page play-page">
             <aside className="settings-aside game-sidebar">
                 <div className="hud">
-                    <div className="hud-title" style={{ borderColor: setup.color }}>{empireName}</div>
+                    <div className="hud-title" style={{ borderColor: colorIntToHex(me.color) }}>{empireName}</div>
                     <div className="hud-grid">
                         <span>Turn</span><b>{info.turn}</b>
                         <span>Gold</span><b>{me.treasury}</b>
@@ -332,14 +271,14 @@ function GameScreen() {
                         <h3>Orders</h3>
                         <div className="tools">
                             {!hasCapital && (
-                                <button className={tool === 'capital' ? 'active' : ''} onClick={() => setTool('capital')}>
+                                <button className={tool === 'capital' ? 'active' : ''} onClick={() => toggleTool('capital')}>
                                     Place capital
                                 </button>
                             )}
-                            <button disabled={!hasCapital} className={tool === 'border' ? 'active' : ''} onClick={() => setTool('border')}>
+                            <button disabled={!hasCapital} className={tool === 'border' ? 'active' : ''} onClick={() => toggleTool('border')}>
                                 Border
                             </button>
-                            <button disabled={!hasCapital} className={tool === 'city' ? 'active' : ''} onClick={() => setTool('city')}>
+                            <button disabled={!hasCapital} className={tool === 'city' ? 'active' : ''} onClick={() => toggleTool('city')}>
                                 Build city ({cityCost})
                             </button>
                         </div>
@@ -347,6 +286,7 @@ function GameScreen() {
                             {tool === 'capital' && 'Click a land tile to place your capital. It claims the area around it for free.'}
                             {tool === 'border' && 'Drag along your border from one point to another to mark a part of it, then pick its stance under the map. Expansion grows only from Attack parts. Click a part to select it; drag elsewhere to pan.'}
                             {tool === 'city' && 'Click a tile in your territory. Each city adds income every turn.'}
+                            {tool === null && 'No tool selected: drag to pan, hover for tile info. Pick a tool above to act on the map.'}
                         </p>
                         {hasCapital && (
                             <div className="sliders">
@@ -408,12 +348,12 @@ function GameScreen() {
                 {lastTurn && (
                     <div className="report">
                         <h3>Turn {lastTurn.result.turn - 1} results</h3>
-                        {lastTurn.result.events.map((e, i) => 'Income' in e && e.Income.seat === PLAYER_SEAT
+                        {lastTurn.result.events.map((e, i) => 'Income' in e && e.Income.seat === playerSeat
                             ? <div key={`e${i}`} className="ok">
                                 Income: +{e.Income.amount} gold, +{e.Income.army} army
                                 {e.Income.army_lost > 0 && <span className="bad"> ({e.Income.army_lost} lost: army cap)</span>}
                             </div> : null)}
-                        {lastTurn.result.reports.filter(r => r.seat === PLAYER_SEAT).map(r => {
+                        {lastTurn.result.reports.filter(r => r.seat === playerSeat).map(r => {
                             const status = describeResult(r);
                             return (
                                 <div key={r.index}>
@@ -426,7 +366,7 @@ function GameScreen() {
                 )}
 
                 <div className="tile-info">
-                    {hover ? `${coords(hover.tile, width)} ${describeTile(hover.info)}` : 'Hover the map for tile info'}
+                    {hover ? `${coords(hover.tile, width)} ${describeTile(hover.info, names)}` : 'Hover the map for tile info'}
                 </div>
 
                 <div className="row">
@@ -435,6 +375,10 @@ function GameScreen() {
                     <button className="secondary" onClick={() => { gameRef.current?.free(); gameRef.current = null; bump(); }}>
                         New game
                     </button>
+                </div>
+                <div className="row">
+                    <button className="secondary" onClick={exportSave}>Export save</button>
+                    <button className="secondary" onClick={importSave}>Import save</button>
                 </div>
                 {error && <p className="error">{error}</p>}
             </aside>
@@ -463,7 +407,7 @@ function GameScreen() {
                     cities={info.cities}
                     queue={queue}
                     previewTiles={preview.tiles}
-                    seat={PLAYER_SEAT}
+                    seat={playerSeat}
                     selectingBorder={tool === 'border' && hasCapital && !game.is_over()}
                     borderParts={parts}
                     selectedPartId={selectedPartId}

@@ -233,3 +233,18 @@
 .queue li.more { justify-content: center; background: transparent; border: none; padding: 0; }
 .queue li.more button.link { color: #8fb4ff; font-size: 0.85em; padding: 2px 4px; }
 .queue li.more button.link:hover { text-decoration: underline; }
+
+/* Setup screen: the empire list. */
+.game-placeholder { flex: 1; min-height: 0; }
+.draft-list { list-style: none; display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0; }
+.draft-list li {
+    display: flex; align-items: center; gap: 6px;
+    padding: 6px 8px; border-radius: 6px; cursor: pointer;
+    background: rgba(255, 255, 255, 0.05); border: 1px solid transparent; font-size: 13px;
+}
+.draft-list li.active { border-color: #8fb4ff; background: rgba(143, 180, 255, 0.12); }
+.draft-list .swatch { width: 12px; height: 12px; border-radius: 50%; flex: none; }
+.draft-list .draft-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.draft-list .badge { font-size: 11px; padding: 1px 6px; border-radius: 8px; background: #3b82f6; color: #fff; }
+.draft-list .draft-cap { font-size: 11px; color: #9ab; }
+.draft-list .draft-cap.missing { color: #f0a050; }

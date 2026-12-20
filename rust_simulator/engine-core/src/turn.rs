@@ -140,7 +140,11 @@ fn place_capitals(
                 claims.push(Request {
                     seat,
                     from: vec![tile as usize],
-                    limit: Limit::Radius(state.settings().rules.capital_claim_budget),
+                    limit: match state.empire(seat).and_then(|e| e.start_tiles) {
+                        // The capital tile itself counts as one of the starting tiles.
+                        Some(tiles) => Limit::Tiles(tiles.saturating_sub(1)),
+                        None => Limit::Radius(state.settings().rules.capital_claim_budget),
+                    },
                 });
                 OrderEffect::CapitalPlaced { city }
             });
@@ -376,7 +380,7 @@ mod tests {
         settings.victory_percent = 100; // tiny maps: don't end the game by accident
         tweak(&mut settings);
         let setups: Vec<PlayerSetup> = (0..players)
-            .map(|i| PlayerSetup { color: i as u32, base_costs: COSTS })
+            .map(|i| PlayerSetup { color: i as u32, base_costs: COSTS, start_tiles: None })
             .collect();
         GameState::new(Map::parse(map, None).unwrap(), settings, &setups, 1).unwrap()
     }
@@ -577,7 +581,7 @@ PPPPPPPPPPPPPPP";
             let mut settings = GameSettings::default_for(1);
             settings.victory_percent = 100;
             settings.rules.capital_claim_budget = 0;
-            let setups = [PlayerSetup { color: 0, base_costs: base }];
+            let setups = [PlayerSetup { color: 0, base_costs: base, start_tiles: None }];
             let mut state = GameState::new(Map::parse(MAP, None).unwrap(), settings, &setups, 1).unwrap();
             state = play(&state, vec![(0, vec![Order::PlaceCapital { tile: 2 * 15 + 1 }])]).state;
             state.empire_mut(0).treasury = 400 * factor;
@@ -600,6 +604,25 @@ PPPPPPPPPPPPPPP";
             &Ok(OrderEffect::Expanded { budget: 76, gold_spent: 75, army_spent: 10, tiles_claimed: 5 })
         );
         assert_eq!(out.state.empire(0).unwrap().treasury, 1);
+    }
+
+    #[test]
+    fn chosen_start_size_claims_that_many_tiles_cheapest_first() {
+        // River (10) is cheaper than plain (15): the start area follows it.
+        let mut settings = GameSettings::default_for(2);
+        settings.victory_percent = 100;
+        let setups = [
+            PlayerSetup { color: 0, base_costs: COSTS, start_tiles: Some(4) },
+            PlayerSetup { color: 1, base_costs: COSTS, start_tiles: Some(1) },
+        ];
+        let state = GameState::new(Map::parse("PPPPRRRRR\nPPPPPPPPP", None).unwrap(), settings, &setups, 1).unwrap();
+        let out = play(&state, vec![
+            (0, vec![Order::PlaceCapital { tile: 4 }]),
+            (1, vec![Order::PlaceCapital { tile: 9 }]),
+        ]);
+        let owned = |seat: Seat| (0..18).filter(|&t| out.state.owner(t) == Some(seat)).collect::<Vec<_>>();
+        assert_eq!(owned(0), vec![4, 5, 6, 7]); // capital + 3 river tiles
+        assert_eq!(owned(1), vec![9]); // 1 = just the capital
     }
 
     #[test]
@@ -1030,7 +1053,7 @@ PPPPDDDRRRPPPPPP";
         assert_eq!(golden_game().0.state_hash(), GOLDEN_GAME_HASH);
     }
 
-    const GOLDEN_GAME_HASH: u64 = 15721371391997484270;
+    const GOLDEN_GAME_HASH: u64 = 9104624765703889623;
 
 
     #[test]

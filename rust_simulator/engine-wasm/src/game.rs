@@ -32,6 +32,9 @@ struct PlayerJson {
     color: u32,
     /// Movement cost per terrain, in `Terrain` order (8 values).
     costs: Vec<u32>,
+    /// Starting area size in tiles (capital included); missing: the default radius.
+    #[serde(rename = "startTiles")]
+    start_tiles: Option<u32>,
 }
 
 #[derive(Serialize)]
@@ -146,7 +149,11 @@ impl Game {
         let players: Vec<PlayerSetup> = setup
             .players
             .iter()
-            .map(|p| PlayerSetup { color: p.color, base_costs: CostTable::from_slice(&p.costs, MISSING_COST) })
+            .map(|p| PlayerSetup {
+                color: p.color,
+                base_costs: CostTable::from_slice(&p.costs, MISSING_COST),
+                start_tiles: p.start_tiles,
+            })
             .collect();
         let state = GameState::new(map, settings, &players, setup.seed.unwrap_or(0)).map_err(js)?;
         Ok(Game::from_state(state))
@@ -168,7 +175,7 @@ impl Game {
     // ------------------------------------------------------------------ turns
 
     /// Resolves a turn. `orders_json` is `[[seat, [order, ...]], ...]`, e.g.
-    /// `[[0, [{"Expand": {"target": 1234, "budget": 300}}]]]`. Returns a `TurnJson`.
+    /// `[[0, [{"PlaceCapital": {"tile": 1234}}]]]`. Returns a `TurnJson`.
     pub fn play_turn(&mut self, orders_json: &str) -> Result<String, JsError> {
         let orders: Vec<(Seat, Vec<Order>)> = serde_json::from_str(orders_json).map_err(js)?;
         let outcome = apply_turn(&self.state, &orders).map_err(js)?;

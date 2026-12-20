@@ -20,11 +20,16 @@ pub type Seat = u8;
 pub type CityId = u32;
 pub type AllianceId = u8;
 
-/// Maximum players in one game. Owners are stored as `seat + 1` in a `u8`.
+/// Maximum empires (seats) in one game: owners are stored as `seat + 1` in a `u8` (0 = neutral).
+/// Seats not controlled by a person (pre-placed scenario empires, later bots) count here too.
+pub const MAX_EMPIRES: usize = u8::MAX as usize;
+
+/// Maximum **human** players in one multiplayer game. Separate from `MAX_EMPIRES`: it doesn't
+/// limit how many empires a game has. Not enforced yet; the multiplayer lobby will use it.
 pub const MAX_PLAYERS: usize = 8;
 
 /// Prefix byte of `to_bytes`. Bump it whenever the serialized layout changes.
-pub const STATE_FORMAT_VERSION: u8 = 8;
+pub const STATE_FORMAT_VERSION: u8 = 9;
 
 /// Game rules chosen in the lobby; locked once the game starts.
 /// Lobby-only values (turn duration, max players) live on the server, not here.
@@ -85,6 +90,9 @@ impl GameSettings {
 pub struct PlayerSetup {
     pub color: u32,
     pub base_costs: CostTable,
+    /// Tiles (including the capital) the empire starts with when its capital is placed, claimed
+    /// cheapest first. `None`: everything within `rules.capital_claim_budget` path cost.
+    pub start_tiles: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -98,6 +106,8 @@ pub struct Empire {
     #[serde(skip)]
     effective_costs: CostTable,
     pub treasury: u32,
+    /// Size of the starting area claimed when the capital is placed (see `PlayerSetup`).
+    pub start_tiles: Option<u32>,
     /// Army available for expansion (and, later, war). Capped by `rules::army_cap`.
     pub army: u32,
     pub capital_city: Option<CityId>,
@@ -171,9 +181,9 @@ impl GameState {
         players: &[PlayerSetup],
         seed: u64,
     ) -> Result<GameState, EngineError> {
-        if players.is_empty() || players.len() > MAX_PLAYERS {
+        if players.is_empty() || players.len() > MAX_EMPIRES {
             return Err(EngineError::InvalidSetup(format!(
-                "a game needs 1–{MAX_PLAYERS} players, got {}",
+                "a game needs 1–{MAX_EMPIRES} empires, got {}",
                 players.len()
             )));
         }
@@ -192,6 +202,7 @@ impl GameState {
                 effective_costs: p.base_costs,
                 treasury: settings.starting_treasury,
                 army: settings.starting_army,
+                start_tiles: p.start_tiles,
                 capital_city: None,
                 captured_total: 0,
                 eliminated: false,
@@ -405,8 +416,8 @@ impl GameState {
         let n = self.empires.len();
         let size = self.map.len();
 
-        if n == 0 || n > MAX_PLAYERS {
-            return Err(format!("{n} players, expected 1–{MAX_PLAYERS}"));
+        if n == 0 || n > MAX_EMPIRES {
+            return Err(format!("{n} empires, expected 1–{MAX_EMPIRES}"));
         }
         self.settings.validate()?;
         if self.owners.len() != size || self.dist.len() != size {
@@ -465,7 +476,7 @@ mod tests {
 
     fn players(n: usize) -> Vec<PlayerSetup> {
         (0..n)
-            .map(|i| PlayerSetup { color: 0xFF000000 | i as u32, base_costs: COSTS })
+            .map(|i| PlayerSetup { color: 0xFF000000 | i as u32, base_costs: COSTS, start_tiles: None })
             .collect()
     }
 
@@ -519,9 +530,12 @@ mod tests {
             Err(EngineError::InvalidSetup(_))
         ));
         assert!(matches!(
-            GameState::new(map(), GameSettings::default_for(9), &players(9), 0),
+            GameState::new(map(), GameSettings::default_for(MAX_EMPIRES + 1), &players(MAX_EMPIRES + 1), 0),
             Err(EngineError::InvalidSetup(_))
         ));
+        // The most a game can hold works, including saving and loading.
+        let big = GameState::new(map(), GameSettings::default_for(MAX_EMPIRES), &players(MAX_EMPIRES), 0).unwrap();
+        assert_eq!(GameState::from_bytes(&big.to_bytes()).unwrap().player_count(), MAX_EMPIRES);
         let mut settings = GameSettings::default_for(2);
         settings.victory_percent = 0;
         assert!(matches!(
@@ -607,7 +621,7 @@ mod tests {
         assert_eq!(sample_state().state_hash(), GOLDEN_HASH);
     }
 
-    const GOLDEN_HASH: u64 = 1930256326331220105;
+    const GOLDEN_HASH: u64 = 17555349347283623622;
 
     #[test]
     fn from_bytes_rejects_bad_input() {

@@ -30,7 +30,7 @@ pub use rules::{EconomySnapshot, Rules};
 pub use pathfinding::distance_map;
 pub use resource::Resource;
 pub use state::{
-    AllianceId, City, CityId, Empire as PlayerEmpire, GameSettings, GameState, MAX_PLAYERS, PairState,
+    AllianceId, City, CityId, Empire as PlayerEmpire, GameSettings, GameState, MAX_EMPIRES, MAX_PLAYERS, PairState,
     PlayerSetup, Relation, STATE_FORMAT_VERSION, Seat,
 };
 pub use terrain::Terrain;

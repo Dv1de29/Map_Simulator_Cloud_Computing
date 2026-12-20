@@ -48,11 +48,12 @@ export function describeResult(report: OrderReport): { ok: boolean; text: string
     return { ok: true, text: `Claimed ${e.tiles_claimed} tiles for ${e.gold_spent} of ${e.budget} gold and ${e.army_spent} army` };
 }
 
-export function describeTile(tile: TileInfo): string {
+/** `names[seat]`, when given, names the owner instead of "empire N". */
+export function describeTile(tile: TileInfo, names?: string[]): string {
     const terrain = get_activeInfo_terrain(tile.terrain).name;
     const resource = tile.resource !== '.' && tile.resourceValue > 0
         ? `, ${get_activeInfo_resource(tile.resource).name} (${tile.resourceValue})` : '';
-    const owner = tile.owner === null ? 'neutral' : `empire ${tile.owner + 1}`;
+    const owner = tile.owner === null ? 'neutral' : (names?.[tile.owner] || `empire ${tile.owner + 1}`);
     const city = tile.city !== null ? ', city' : '';
     const control = tile.owner !== null ? `, control ${tile.control}` : '';
     return `${terrain}${resource}: ${owner}${city}${control}`;

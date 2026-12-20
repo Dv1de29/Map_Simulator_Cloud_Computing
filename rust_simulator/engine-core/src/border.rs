@@ -109,7 +109,7 @@ mod tests {
     fn owned(map: &str, owned: &str) -> GameState {
         let mut settings = GameSettings::default_for(1);
         settings.victory_percent = 100;
-        let setups = [PlayerSetup { color: 0, base_costs: CostTable::new([999, 25, 10, 15, 80, 60, 20, 100]) }];
+        let setups = [PlayerSetup { color: 0, base_costs: CostTable::new([999, 25, 10, 15, 80, 60, 20, 100]), start_tiles: None }];
         let mut state = GameState::new(Map::parse(map, None).unwrap(), settings, &setups, 1).unwrap();
         for (i, c) in owned.chars().filter(|c| !c.is_whitespace()).enumerate() {
             if c == '#' {
