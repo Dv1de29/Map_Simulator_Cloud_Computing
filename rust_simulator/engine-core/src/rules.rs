@@ -64,6 +64,12 @@ pub struct Rules {
     pub army_cap_base: u32,
     pub army_cap_per_100_tiles: u32,
     pub army_cap_per_city_level: u32,
+    /// Capturing an enemy tile costs this % of the neutral price, plus `capture_control_pct`
+    /// × the defender's control (0–100) / 100, then × `hold_defense_pct` / 100 if the defender
+    /// marked the tile Hold this turn. Applies to gold and army alike.
+    pub capture_base_pct: u32,
+    pub capture_control_pct: u32,
+    pub hold_defense_pct: u32,
 }
 
 impl Rules {
@@ -100,6 +106,9 @@ impl Default for Rules {
             army_cap_base: 100,
             army_cap_per_100_tiles: 200,
             army_cap_per_city_level: 50,
+            capture_base_pct: 150,
+            capture_control_pct: 150,
+            hold_defense_pct: 200,
         }
     }
 }
@@ -189,6 +198,20 @@ pub fn army_cap(rules: &Rules, s: &EconomySnapshot) -> u32 {
 pub fn expansion_army_price(rules: &Rules, path_cost: u32) -> u32 {
     let price = (u64::from(path_cost) * u64::from(rules.expansion_army_pct)).div_ceil(100);
     price.min(u64::from(u32::MAX)) as u32
+}
+
+/// Price multiplier (in %) for capturing an enemy tile with `control` (0–100), `held` if the
+/// defender marked it Hold this turn. 100 = the neutral price.
+pub fn capture_multiplier_pct(rules: &Rules, control: u8, held: bool) -> u64 {
+    let pct = u64::from(rules.capture_base_pct) + u64::from(control) * u64::from(rules.capture_control_pct) / 100;
+    if held { pct * u64::from(rules.hold_defense_pct) / 100 } else { pct }
+}
+
+/// `(gold, army)` to capture an enemy tile reached with `path_cost` (see `capture_multiplier_pct`).
+pub fn capture_price(rules: &Rules, path_cost: u32, control: u8, held: bool) -> (u32, u32) {
+    let pct = capture_multiplier_pct(rules, control, held);
+    let scale = |price: u32| (u64::from(price) * pct).div_ceil(100).min(u64::from(u32::MAX)) as u32;
+    (scale(expansion_price(rules, path_cost)), scale(expansion_army_price(rules, path_cost)))
 }
 
 /// Gold to claim a tile reached with `path_cost` (summed step costs since owned territory).

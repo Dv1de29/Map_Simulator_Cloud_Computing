@@ -13,6 +13,7 @@ import {
     buildSetupGame, MAPS, MAX_EMPIRES, MAX_START_TILES, newDraft, type DraftEmpire, type SetupForm,
 } from './drafts';
 import { fromPreset, PRESET_FILE_EXTENSION, toPreset } from './preset';
+import { parseGrid, randomCapitals } from './randomEmpires';
 import { downloadFile, fileSafe, pickTextFile } from '../io/files';
 import { useSetupPreview } from './useSetupPreview';
 
@@ -42,6 +43,8 @@ function SetupScreen({ form, setForm, memory, onStart, onLoad, onImportSave, loa
     const preview = useSetupPreview(form.map, drafts, rules, form.seed);
     const [hover, setHover] = useState<{ tile: number; info: TileInfo } | null>(null);
     const [error, setError] = useState<string | null>(null);
+    const [randomCount, setRandomCount] = useState(5);
+    const grid = useMemo(() => (preview.mapText ? parseGrid(preview.mapText) : null), [preview.mapText]);
 
     const active = drafts.find(d => d.id === activeId) ?? drafts[0];
     const seatOf = (id: number) => drafts.findIndex(d => d.id === id);
@@ -63,6 +66,23 @@ function SetupScreen({ form, setForm, memory, onStart, onLoad, onImportSave, loa
         const draft = newDraft(f.nextId, f.drafts.length);
         return { ...f, drafts: [...f.drafts, draft], activeId: draft.id, nextId: f.nextId + 1 };
     });
+
+    // Adds bot empires with random capitals, spread out from each other and from existing ones.
+    const addRandomEmpires = () => {
+        if (!grid) return;
+        const room = MAX_EMPIRES - drafts.length;
+        const capitals = randomCapitals(grid, drafts.flatMap(d => (d.capital === null ? [] : [d.capital])),
+            Math.min(randomCount, room));
+        if (capitals.length < Math.min(randomCount, room)) {
+            setError(`Only found room for ${capitals.length} more capital(s) on this map.`);
+        } else {
+            setError(null);
+        }
+        setForm(f => {
+            const added = capitals.map((capital, i) => ({ ...newDraft(f.nextId + i, f.drafts.length + i), capital }));
+            return { ...f, drafts: [...f.drafts, ...added], nextId: f.nextId + added.length };
+        });
+    };
 
     const deleteEmpire = (id: number) => setForm(f => {
         if (f.drafts.length === 1) return f;
@@ -92,12 +112,11 @@ function SetupScreen({ form, setForm, memory, onStart, onLoad, onImportSave, loa
         setHover({ tile, info: JSON.parse(preview.game.tile_json(tile)) as TileInfo });
     };
 
-    // Every empire you don't play needs a capital (nobody would place it later); yours may be
-    // placed in the first turn instead.
-    const missing = drafts.filter(d => d.capital === null && d.id !== playerId);
+    // Empires without a capital place it in the first turn: yours by you, the others by their bot.
+    const unplacedBots = drafts.filter(d => d.capital === null && d.id !== playerId);
     const rejectedNames = preview.rejected.map(r => `${drafts[r.seat]?.name ?? `Empire ${r.seat + 1}`}: ${
         'Err' in r.result ? describeRejection(r.result.Err) : ''}`);
-    const canStart = preview.mapText !== null && missing.length === 0 && preview.rejected.length === 0;
+    const canStart = preview.mapText !== null && preview.rejected.length === 0;
 
     const start = () => {
         if (!preview.mapText) return;
@@ -168,6 +187,12 @@ function SetupScreen({ form, setForm, memory, onStart, onLoad, onImportSave, loa
                     <button className="secondary" disabled={drafts.length >= MAX_EMPIRES} onClick={addEmpire}>Add empire</button>
                     <button className="secondary" disabled={drafts.length === 1} onClick={() => deleteEmpire(active.id)}>Delete</button>
                 </div>
+                <div className="sliders">
+                    <Slider label="Random bot empires" value={randomCount} min={1} max={25} onChange={setRandomCount} />
+                </div>
+                <button className="secondary" disabled={!grid || drafts.length >= MAX_EMPIRES} onClick={addRandomEmpires}>
+                    Add {randomCount} random empire{randomCount === 1 ? '' : 's'}
+                </button>
                 <label className="field">
                     <span>Play as</span>
                     <select value={playerId} onChange={e => setForm(f => ({ ...f, playerId: Number(e.target.value) }))}>
@@ -187,7 +212,7 @@ function SetupScreen({ form, setForm, memory, onStart, onLoad, onImportSave, loa
                 <div className="row">
                     <span className="hint">
                         {active.capital === null
-                            ? 'Click a land tile on the map to place this empire\'s capital.'
+                            ? 'Click a land tile to place this empire\'s capital (or leave it to the bot / your first turn).'
                             : `Capital at ${coords(active.capital, width)}. Click the map to move it.`}
                     </span>
                     {active.capital !== null && (
@@ -217,10 +242,10 @@ function SetupScreen({ form, setForm, memory, onStart, onLoad, onImportSave, loa
                     <Slider label="Starting army" value={rules.startingArmy} min={0} max={1000} step={10}
                         onChange={v => setForm(f => ({ ...f, rules: { ...f.rules, startingArmy: v } }))} />
                 </div>
-                <p className="hint">Empires you don't play just pass each turn for now; computer opponents come later.</p>
+                <p className="hint">Every empire you don't play is a bot: it places its capital if needed, expands and builds cities with some randomness.</p>
 
-                {missing.length > 0 && (
-                    <p className="error">Place a capital for: {missing.map(d => d.name || 'Empire').join(', ')}</p>
+                {unplacedBots.length > 0 && (
+                    <p className="hint">Their bots will choose a capital: {unplacedBots.map(d => d.name || 'Empire').join(', ')}</p>
                 )}
                 {rejectedNames.length > 0 && <p className="error">Capital rejected · {rejectedNames.join(' · ')}</p>}
                 <button className="primary" disabled={!canStart} onClick={start}>Start game</button>

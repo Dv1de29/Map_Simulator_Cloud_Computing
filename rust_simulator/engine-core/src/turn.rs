@@ -1,16 +1,21 @@
 //! Turn resolution: `apply_turn(state, orders) -> new state + reports + events`.
 //!
-//! Phases, in order (MULTYPLAYER.md §4; diplomacy, modifiers, upkeep and elimination come later):
+//! Phases, in order (MULTYPLAYER.md §4; modifiers and upkeep come later):
 //! 1. **Validate**: finished games and bad seats are errors; per-order limits are rejections.
+//! 1b. **Diplomacy** (`diplomacy.rs`): last turn's declarations/accepted offers take effect, then
+//!    this turn's `DeclareWar` / `Propose*` / `RespondProposal` orders (effective next turn).
 //! 2. **Capitals**: `PlaceCapital` orders, in initiative order. Each new capital gets a free
 //!    starting claim that runs in the expansion phase.
 //! 3. **Borders**: `SetBorder` orders are checked against each empire's border; the Attack parts
-//!    are what `Expand` grows from. Defend and Hold are accepted but have no effect yet (TODO).
+//!    are what `Expand` grows from, Hold parts make those tiles dearer to capture.
 //! 4. **Economy**: every empire collects `rules::income` gold and `rules::army_income` army
 //!    (per-tile parts scaled by control); army above `rules::army_cap` is lost.
 //! 5. **Build**: `BuildCity` orders, in initiative order, priced by `rules::city_build_cost`.
 //! 6. **Expansion**: each empire's `Expand` (one per turn) and the starting claims run
 //!    simultaneously (see `expansion.rs`). Budgets are capped by the gold left after building.
+//!    Expansion captures tiles (and cities) of empires at war.
+//! 6b. **Captures**: an empire that lost its capital moves it to its biggest remaining city; one
+//!    with no city left is eliminated and its land becomes neutral.
 //! 7. **Victory**: an alliance (or a lone empire) holding `victory_percent` of the land wins.
 //!
 //! The result depends only on the state and the orders: not on the order seats are passed in,
@@ -23,6 +28,7 @@ use std::collections::BTreeMap;
 
 use crate::{
     border::{MAX_BORDER_PART_TILES, is_border},
+    diplomacy,
     error::EngineError,
     expansion::{self, Limit, Request},
     order::{Event, MAX_ORDERS_PER_TURN, Order, OrderEffect, OrderReport, Rejection, Stance},
@@ -72,12 +78,14 @@ pub fn apply_turn(state: &GameState, orders: &[(Seat, Vec<Order>)]) -> Result<Tu
     let mut events = Vec::new();
 
     validate(&state, &by_seat, &mut results);
+    diplomacy::resolve(&mut state, &by_seat, &seats_by_initiative, &mut results, &mut events);
     let starting_claims = place_capitals(&mut state, &by_seat, &seats_by_initiative, &mut results, &mut events);
-    let attack_borders = set_borders(&state, &by_seat, &mut results);
+    let (attack_borders, held) = set_borders(&state, &by_seat, &mut results);
     state.recompute_control(); // income depends on control
     collect_income(&mut state, &mut events);
     build_cities(&mut state, &by_seat, &seats_by_initiative, &mut results, &mut events);
-    expand(&mut state, &by_seat, starting_claims, attack_borders, &rank, &mut results, &mut events);
+    expand(&mut state, &by_seat, starting_claims, attack_borders, &held, &rank, &mut results, &mut events);
+    resolve_captures(&mut state, &mut events);
     state.recompute_control(); // new tiles and cities
     check_victory(&mut state, &mut events);
     state.advance_turn();
@@ -164,8 +172,10 @@ fn place_capitals(
 }
 
 /// Checks the `SetBorder` orders; returns each seat's Attack tiles (sorted, no duplicates).
-fn set_borders(state: &GameState, by_seat: &[&[Order]], results: &mut Results) -> Vec<Vec<usize>> {
+/// Returns each seat's Attack tiles, and which tiles their owners hold (Hold stance) this turn.
+fn set_borders(state: &GameState, by_seat: &[&[Order]], results: &mut Results) -> (Vec<Vec<usize>>, Vec<bool>) {
     let mut attack = vec![Vec::new(); by_seat.len()];
+    let mut held = vec![false; state.map().len()];
     for (seat, list) in by_seat.iter().enumerate() {
         for (index, order) in list.iter().enumerate() {
             let Order::SetBorder { tiles, stance } = order else { continue };
@@ -179,8 +189,7 @@ fn set_borders(state: &GameState, by_seat: &[&[Order]], results: &mut Results) -
             } else {
                 match stance {
                     Stance::Attack => attack[seat].extend(tiles.iter().map(|&t| t as usize)),
-                    // TODO: Defend and Hold have no effect yet.
-                    Stance::Defend | Stance::Hold => {}
+                    Stance::Hold => tiles.iter().for_each(|&t| held[t as usize] = true),
                 }
                 Ok(OrderEffect::BorderSet { stance: *stance, tiles: tiles.len() as u32 })
             };
@@ -191,7 +200,7 @@ fn set_borders(state: &GameState, by_seat: &[&[Order]], results: &mut Results) -
         tiles.sort_unstable();
         tiles.dedup();
     }
-    attack
+    (attack, held)
 }
 
 fn collect_income(state: &mut GameState, events: &mut Vec<Event>) {
@@ -248,6 +257,7 @@ fn expand(
     by_seat: &[&[Order]],
     starting_claims: Vec<Request>,
     attack_borders: Vec<Vec<usize>>,
+    held: &[bool],
     rank: &[u32],
     results: &mut Results,
     events: &mut Vec<Event>,
@@ -293,7 +303,7 @@ fn expand(
         }
     }
 
-    let outcomes = expansion::run(state, &requests, rank, events);
+    let outcomes = expansion::run(state, &requests, rank, held, events);
 
     for (k, &(seat, index)) in origins.iter().enumerate() {
         let Limit::Spend { gold: budget, .. } = requests[first_order + k].limit else {
@@ -308,7 +318,44 @@ fn expand(
             gold_spent: outcome.spent,
             army_spent: outcome.army_spent,
             tiles_claimed: outcome.claimed,
+            tiles_captured: outcome.captured,
         }));
+    }
+}
+
+/// After captures: empires that lost their capital move it to their biggest city (highest
+/// level, then oldest); empires without any city are eliminated and their land turns neutral.
+fn resolve_captures(state: &mut GameState, events: &mut Vec<Event>) {
+    for seat in 0..state.player_count() as Seat {
+        let empire = &state.empires()[seat as usize];
+        let Some(capital) = empire.capital_city else { continue };
+        if empire.eliminated || state.city(capital).is_some_and(|c| c.owner == seat) {
+            continue;
+        }
+        let next = state
+            .cities()
+            .iter()
+            .filter(|c| c.owner == seat)
+            .max_by_key(|c| (c.level, std::cmp::Reverse(c.id)))
+            .map(|c| c.id);
+        match next {
+            Some(city) => {
+                state.empire_mut(seat).capital_city = Some(city);
+                events.push(Event::CapitalMoved { seat, city });
+            }
+            None => {
+                for tile in 0..state.map().len() {
+                    if state.owner(tile) == Some(seat) {
+                        state.set_owner(tile, None, 0);
+                    }
+                }
+                let empire = state.empire_mut(seat);
+                empire.capital_city = None;
+                empire.eliminated = true;
+                diplomacy::forget(state, seat);
+                events.push(Event::Eliminated { seat });
+            }
+        }
     }
 }
 
@@ -345,6 +392,14 @@ fn check_victory(state: &mut GameState, events: &mut Vec<Event>) {
         group.1.push(empire.seat);
     }
 
+    // The last empire (or alliance) left standing wins, whatever its share.
+    if groups.len() == 1 && state.empires().iter().any(|e| e.eliminated) {
+        let mut winners = groups.into_values().next().map(|(_, seats)| seats).unwrap_or_default();
+        winners.sort_unstable();
+        events.push(Event::Victory { seats: winners.clone() });
+        state.set_winners(winners);
+        return;
+    }
     let threshold = u64::from(state.settings().victory_percent);
     let qualifying: Vec<&(u64, Vec<Seat>)> =
         groups.values().filter(|(land, _)| land * 100 >= threshold * total).collect();
@@ -477,7 +532,7 @@ mod tests {
         assert_eq!(result(&out, 0, 0), &Ok(OrderEffect::BorderSet { stance: Stance::Attack, tiles: 1 }));
         assert_eq!(
             result(&out, 0, 1),
-            &Ok(OrderEffect::Expanded { budget: 30, gold_spent: 30, army_spent: 4, tiles_claimed: 2 })
+            &Ok(OrderEffect::Expanded { budget: 30, gold_spent: 30, army_spent: 4, tiles_claimed: 2, tiles_captured: 0 })
         );
         // Both neighbours cost 15; ties go to the lower tile index.
         let expected: Vec<Option<Seat>> =
@@ -512,7 +567,7 @@ mod tests {
         let state = started("WPPPW", 2, 1000);
         let out = play(&state, vec![(0, attack(&[2], 5000))]);
         // Two land tiles; water is crossed but leads nowhere.
-        assert_eq!(result(&out, 0, 1), &Ok(OrderEffect::Expanded { budget: 1076, gold_spent: 30, army_spent: 4, tiles_claimed: 2 }));
+        assert_eq!(result(&out, 0, 1), &Ok(OrderEffect::Expanded { budget: 1076, gold_spent: 30, army_spent: 4, tiles_claimed: 2, tiles_captured: 0 }));
     }
 
     #[test]
@@ -521,16 +576,11 @@ mod tests {
         let out = play(&state, vec![(0, vec![Order::Expand { budget: 50 }])]);
         assert_eq!(result(&out, 0, 0), &Err(Rejection::NoAttackBorder));
 
-        // Defend and Hold are accepted but do nothing (yet), so they don't enable Expand.
-        let orders = vec![
-            Order::SetBorder { tiles: vec![2], stance: Stance::Defend },
-            Order::SetBorder { tiles: vec![2], stance: Stance::Hold },
-            Order::Expand { budget: 50 },
-        ];
+        // Hold is accepted but doesn't enable Expand.
+        let orders = vec![Order::SetBorder { tiles: vec![2], stance: Stance::Hold }, Order::Expand { budget: 50 }];
         let out = play(&state, vec![(0, orders)]);
-        assert_eq!(result(&out, 0, 0), &Ok(OrderEffect::BorderSet { stance: Stance::Defend, tiles: 1 }));
-        assert_eq!(result(&out, 0, 1), &Ok(OrderEffect::BorderSet { stance: Stance::Hold, tiles: 1 }));
-        assert_eq!(result(&out, 0, 2), &Err(Rejection::NoAttackBorder));
+        assert_eq!(result(&out, 0, 0), &Ok(OrderEffect::BorderSet { stance: Stance::Hold, tiles: 1 }));
+        assert_eq!(result(&out, 0, 1), &Err(Rejection::NoAttackBorder));
         assert!(claimed_tiles(&out).is_empty());
     }
 
@@ -601,7 +651,7 @@ PPPPPPPPPPPPPPP";
         // 76 gold after income: five plain tiles (75).
         assert_eq!(
             result(&out, 0, 1),
-            &Ok(OrderEffect::Expanded { budget: 76, gold_spent: 75, army_spent: 10, tiles_claimed: 5 })
+            &Ok(OrderEffect::Expanded { budget: 76, gold_spent: 75, army_spent: 10, tiles_claimed: 5, tiles_captured: 0 })
         );
         assert_eq!(out.state.empire(0).unwrap().treasury, 1);
     }
@@ -688,7 +738,7 @@ PPPPPPPPPPPPPPP";
         let out = play(&state, vec![(0, attack(&[4], 500))]);
         assert_eq!(
             result(&out, 0, 1),
-            &Ok(OrderEffect::Expanded { budget: 500, gold_spent: 75, army_spent: 10, tiles_claimed: 5 })
+            &Ok(OrderEffect::Expanded { budget: 500, gold_spent: 75, army_spent: 10, tiles_claimed: 5, tiles_captured: 0 })
         );
         assert_eq!(out.state.empire(0).unwrap().army, 0);
         assert_eq!(out.state.empire(0).unwrap().treasury, 1076 - 75);
@@ -1053,7 +1103,7 @@ PPPPDDDRRRPPPPPP";
         assert_eq!(golden_game().0.state_hash(), GOLDEN_GAME_HASH);
     }
 
-    const GOLDEN_GAME_HASH: u64 = 9104624765703889623;
+    const GOLDEN_GAME_HASH: u64 = 8785572284591574845;
 
 
     #[test]

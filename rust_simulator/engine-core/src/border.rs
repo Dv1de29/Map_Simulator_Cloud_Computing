@@ -26,6 +26,18 @@ pub fn border_tiles(state: &GameState, seat: Seat) -> Vec<u32> {
     (0..state.map().len()).filter(|&t| is_border(state, seat, t)).map(|t| t as u32).collect()
 }
 
+/// Border tiles of every empire, in map order: owned tiles touching a tile with a different
+/// owner (another empire, neutral land or water). One pass over the map.
+pub fn all_border_tiles(state: &GameState) -> Vec<u32> {
+    (0..state.map().len())
+        .filter(|&t| {
+            let owner = state.owner(t);
+            owner.is_some() && state.map().neighbors(t).any(|n| state.owner(n) != owner)
+        })
+        .map(|t| t as u32)
+        .collect()
+}
+
 /// The border tile of `seat` nearest to `tile` within `radius` tiles (Chebyshev square, nearest by
 /// straight-line distance, ties to the lower index), or `None`.
 pub fn snap_to_border(state: &GameState, seat: Seat, tile: usize, radius: usize) -> Option<usize> {
@@ -121,6 +133,30 @@ mod tests {
 
     const MAP: &str = "PPPPP\nPPPPP\nPPPPP\nPPPPP\nPPPPP";
     const BLOCK: &str = ".....\n.###.\n.###.\n.###.\n.....";
+
+    #[test]
+    fn all_borders_include_every_empire_and_edges_between_them() {
+        let mut settings = GameSettings::default_for(2);
+        settings.victory_percent = 100;
+        let costs = CostTable::new([999, 25, 10, 15, 80, 60, 20, 100]);
+        let setups = [
+            PlayerSetup { color: 0, base_costs: costs, start_tiles: None },
+            PlayerSetup { color: 1, base_costs: costs, start_tiles: None },
+        ];
+        let mut state = GameState::new(Map::parse("PPPP\nPPPP\nPPPP", None).unwrap(), settings, &setups, 1).unwrap();
+        // Seat 0: column 0 (0, 4, 8) and tile 5; seat 1: tile 6. Tile 5 is enclosed except by 6.
+        for t in [0, 4, 8, 1, 5, 9] {
+            state.set_owner(t, Some(0), 0);
+        }
+        state.set_owner(6, Some(1), 0);
+        let all = all_border_tiles(&state);
+        let mut expected = border_tiles(&state, 0);
+        expected.extend(border_tiles(&state, 1));
+        expected.sort_unstable();
+        assert_eq!(all, expected);
+        assert!(all.contains(&5) && all.contains(&6)); // the edge between the two empires
+        assert!(!all.contains(&4)); // interior tile of seat 0
+    }
 
     #[test]
     fn border_tiles_touch_unowned_land() {

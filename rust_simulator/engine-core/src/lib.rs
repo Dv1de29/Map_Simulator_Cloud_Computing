@@ -6,8 +6,10 @@
 //! See RUST_IMPLEMENTATION.md at the repository root.
 
 pub mod border;
+pub mod bot;
 pub mod control;
 pub mod cost;
+mod diplomacy;
 pub mod error;
 mod expansion;
 pub mod map;
@@ -31,7 +33,7 @@ pub use pathfinding::distance_map;
 pub use resource::Resource;
 pub use state::{
     AllianceId, City, CityId, Empire as PlayerEmpire, GameSettings, GameState, MAX_EMPIRES, MAX_PLAYERS, PairState,
-    PlayerSetup, Relation, STATE_FORMAT_VERSION, Seat,
+    PendingChange, PlayerSetup, Proposal, ProposalKind, Relation, STATE_FORMAT_VERSION, Seat,
 };
 pub use terrain::Terrain;
 pub use turn::{TurnOutcome, apply_turn, land_share};

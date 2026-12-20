@@ -2,14 +2,21 @@
 // Rust enums use serde's default external tagging: `{ "Expand": { budget } }`,
 // unit variants are plain strings ("NotEnoughGold"), and `Result` is `{ Ok: ... } | { Err: ... }`.
 
-/** What a border part does this turn. Only Attack has an effect so far. */
-export type Stance = 'Attack' | 'Defend' | 'Hold';
+/** What a border part does this turn: Attack expands (and captures enemy land at war) from it,
+ *  Hold makes its tiles costlier to capture. */
+export type Stance = 'Attack' | 'Hold';
 
 export type Order =
     | { PlaceCapital: { tile: number } }
     | { SetBorder: { tiles: number[]; stance: Stance } }
     | { Expand: { budget: number } }
-    | { BuildCity: { tile: number } };
+    | { BuildCity: { tile: number } }
+    | { DeclareWar: { target: number } }
+    | { ProposeAlliance: { target: number } }
+    | { ProposePeace: { target: number } }
+    | { RespondProposal: { proposal: number; accept: boolean } };
+
+export type ProposalKind = 'Alliance' | 'Peace';
 
 export type Rejection =
     | 'OutOfBounds'
@@ -27,13 +34,24 @@ export type Rejection =
     | 'NoAttackBorder'
     | 'DuplicateExpand'
     | 'TooManyOrders'
-    | 'Eliminated';
+    | 'Eliminated'
+    | 'InvalidTarget'
+    | 'AlreadyAtWar'
+    | 'NotAtWar'
+    | { InTruce: { until: number } }
+    | 'Allied'
+    | 'AlreadyProposed'
+    | 'AllianceFull'
+    | 'ProposalNotFound';
 
 export type OrderEffect =
     | { CapitalPlaced: { city: number } }
     | { CityBuilt: { city: number; gold_spent: number } }
     | { BorderSet: { stance: Stance; tiles: number } }
-    | { Expanded: { budget: number; gold_spent: number; army_spent: number; tiles_claimed: number } };
+    | { Expanded: { budget: number; gold_spent: number; army_spent: number; tiles_claimed: number; tiles_captured: number } }
+    | { WarDeclared: { target: number } }
+    | { ProposalSent: { proposal: number } }
+    | { ProposalAnswered: { accepted: boolean } };
 
 export interface OrderReport {
     seat: number;
@@ -45,7 +63,51 @@ export type GameEvent =
     | { Income: { seat: number; amount: number; army: number; army_lost: number } }
     | { CapitalPlaced: { seat: number; tile: number; city: number } }
     | { CityBuilt: { seat: number; tile: number; city: number } }
+    | { CityCaptured: { seat: number; from: number; city: number } }
+    | { CapitalMoved: { seat: number; city: number } }
+    | { Eliminated: { seat: number } }
+    | { WarDeclared: { by: number; target: number } }
+    | { WarStarted: { a: number; b: number } }
+    | { PeaceMade: { a: number; b: number } }
+    | { AllianceFormed: { a: number; b: number } }
+    | { ProposalMade: { proposal: number; from: number; to: number; kind: ProposalKind } }
+    | { ProposalAnswered: { proposal: number; from: number; to: number; kind: ProposalKind; accepted: boolean } }
+    | { ProposalExpired: { proposal: number; from: number; to: number; kind: ProposalKind } }
     | { Victory: { seats: number[] } };
+
+export interface Proposal {
+    id: number;
+    from: number;
+    to: number;
+    kind: ProposalKind;
+    /** Turn it was made; it can be answered from the next turn. */
+    turn: number;
+}
+
+export type PendingChange =
+    | { War: { by: number; target: number } }
+    | { Peace: { a: number; b: number } }
+    | { Alliance: { a: number; b: number } };
+
+/** `game.diplomacy_json(seat)`: one empire's view of diplomacy. */
+export interface DiplomacyInfo {
+    turn: number;
+    /** Members of my alliance, including me (just me when not allied). */
+    alliance: number[];
+    maxAllianceSize: number;
+    relations: {
+        seat: number;
+        relation: 'peace' | 'war' | 'alliance';
+        warSince: number | null;
+        /** War can't be declared before this turn. */
+        truceUntil: number | null;
+        eliminated: boolean;
+    }[];
+    /** Open proposals I sent or received. */
+    proposals: Proposal[];
+    /** Changes (involving me) that take effect next turn. */
+    pending: PendingChange[];
+}
 
 export interface TurnResult {
     turn: number;

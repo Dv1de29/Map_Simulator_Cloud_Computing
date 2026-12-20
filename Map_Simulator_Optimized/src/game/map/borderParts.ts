@@ -7,12 +7,11 @@ export interface BorderPart {
     stance: Stance;
 }
 
-export const STANCES: Stance[] = ['Attack', 'Defend', 'Hold'];
+export const STANCES: Stance[] = ['Attack', 'Hold'];
 
 /** CSS colour per stance (sidebar buttons, legend). */
 export const STANCE_COLOR: Record<Stance, string> = {
     Attack: '#ff3b30',
-    Defend: '#2f80ff',
     Hold: '#ffd60a',
 };
 

@@ -12,7 +12,10 @@
 //! along the rest of the empire's border.
 //!
 //! Water is crossed but never claimed: the cost of crossing is paid when the next land tile is
-//! claimed. Only neutral tiles are claimed (conquest comes with war).
+//! claimed. An `Expand` claims neutral tiles and **captures tiles of empires it is at war with**
+//! (`rules::capture_price`: dearer with the defender's control, and again if the defender holds
+//! the tile with a Hold border part). A captured city changes owner with its tile. Starting
+//! claims only take neutral land.
 //!
 //! A claim costs gold (`rules::expansion_price`) **and** army (`rules::expansion_army_price`),
 //! both from the path cost; an `Expand` stops when either runs out. A new capital's starting
@@ -24,7 +27,8 @@ use std::{cmp::Reverse, collections::BinaryHeap, collections::BTreeMap};
 use crate::{
     cost::{CostTable, step_cost},
     order::Event,
-    rules::{expansion_army_price, expansion_price},
+    rules::{capture_price, expansion_army_price, expansion_price},
+    state::Relation,
     state::{GameState, Seat},
 };
 
@@ -54,6 +58,8 @@ pub(crate) struct Outcome {
     pub spent: u32,
     pub army_spent: u32,
     pub claimed: u32,
+    /// Of `claimed`, tiles taken from enemies.
+    pub captured: u32,
 }
 
 /// Heap entry, popped lowest first: `(g, tile, pay, dist)`.
@@ -70,6 +76,7 @@ struct Agent {
     /// Ordering key between agents: gold spent, or for radius claims the path cost reached.
     progress: u64,
     claimed: u32,
+    captured: u32,
     heap: BinaryHeap<Candidate>,
     /// Best `g` seen for each water tile crossed, so crossings aren't repeated.
     water_seen: BTreeMap<usize, u64>,
@@ -83,6 +90,7 @@ pub(crate) fn run(
     state: &mut GameState,
     requests: &[Request],
     rank: &[u32],
+    held: &[bool],
     events: &mut Vec<Event>,
 ) -> Vec<Outcome> {
     let mut agents: Vec<Agent> = requests
@@ -97,24 +105,25 @@ pub(crate) fn run(
                 army_spent: 0,
                 progress: 0,
                 claimed: 0,
+                captured: 0,
                 heap: BinaryHeap::new(),
                 water_seen: BTreeMap::new(),
                 done: false,
             };
             for &tile in &r.from {
-                agent.push_neighbors(state, tile, 0, 0, state.dist(tile));
+                agent.push_neighbors(state, held, tile, 0, 0, state.dist(tile));
             }
             agent
         })
         .collect();
 
     while let Some(i) = next_agent(&agents, rank) {
-        agents[i].claim_next(state, events);
+        agents[i].claim_next(state, held, events);
     }
 
     agents
         .iter()
-        .map(|a| Outcome { spent: a.spent, army_spent: a.army_spent, claimed: a.claimed })
+        .map(|a| Outcome { spent: a.spent, army_spent: a.army_spent, claimed: a.claimed, captured: a.captured })
         .collect()
 }
 
@@ -129,13 +138,29 @@ fn next_agent(agents: &[Agent], rank: &[u32]) -> Option<usize> {
 }
 
 impl Agent {
-    /// `(gold, army)` to claim a tile reached with `pay` path cost since owned land, or `None`
-    /// if this agent can't afford it / it's out of range.
-    fn price(&self, state: &GameState, g: u64, pay: u32) -> Option<(u32, u32)> {
+    /// Whether this agent may take `tile` from its owner: only an `Expand` (not a starting
+    /// claim), only from an empire it's at war with. `None` = neutral (always claimable).
+    fn may_enter(&self, state: &GameState, tile: usize) -> Option<Option<Seat>> {
+        match state.owner(tile) {
+            None => Some(None),
+            Some(owner) if owner == self.seat => None,
+            Some(owner) => (matches!(self.limit, Limit::Spend { .. })
+                && state.relation(self.seat, owner) == Relation::War)
+                .then_some(Some(owner)),
+        }
+    }
+
+    /// `(gold, army)` to claim `tile` reached with `pay` path cost since owned land, or `None`
+    /// if this agent can't afford it / it's out of range. Enemy tiles cost `capture_price`.
+    fn price(&self, state: &GameState, held: &[bool], tile: usize, g: u64, pay: u32) -> Option<(u32, u32)> {
         match self.limit {
             Limit::Spend { gold, army } => {
                 let rules = &state.settings().rules;
-                let price = (expansion_price(rules, pay), expansion_army_price(rules, pay));
+                let price = if state.owner(tile).is_some() && state.map().terrain(tile).is_liveable() {
+                    capture_price(rules, pay, state.control(tile), held[tile])
+                } else {
+                    (expansion_price(rules, pay), expansion_army_price(rules, pay))
+                };
                 (price.0 <= gold - self.spent && price.1 <= army - self.army_spent).then_some(price)
             }
             Limit::Radius(radius) => (g <= u64::from(radius)).then_some((0, 0)),
@@ -143,13 +168,13 @@ impl Agent {
         }
     }
 
-    /// Queues the unowned neighbours of `from`, reached with path cost `g` and `pay` since owned
-    /// land.
-    fn push_neighbors(&mut self, state: &GameState, from: usize, g: u64, pay: u32, dist: u32) {
+    /// Queues the neighbours of `from` this agent may enter, reached with path cost `g` and `pay`
+    /// since owned land.
+    fn push_neighbors(&mut self, state: &GameState, held: &[bool], from: usize, g: u64, pay: u32, dist: u32) {
         let map = state.map();
         let from_terrain = map.terrain(from);
         for to in map.neighbors(from) {
-            if state.owner(to).is_some() {
+            if self.may_enter(state, to).is_none() {
                 continue;
             }
             let Some(step) = step_cost(from_terrain, map.terrain(to), &self.costs) else {
@@ -157,7 +182,7 @@ impl Agent {
             };
             let pay = pay.saturating_add(step);
             let g = g + u64::from(step);
-            if self.price(state, g, pay).is_none() {
+            if self.price(state, held, to, g, pay).is_none() {
                 continue;
             }
             self.heap.push(Reverse((g, to as u32, pay, dist.saturating_add(step))));
@@ -165,22 +190,23 @@ impl Agent {
     }
 
     /// Pops candidates until one tile is claimed or nothing affordable is left.
-    fn claim_next(&mut self, state: &mut GameState, events: &mut Vec<Event>) {
+    fn claim_next(&mut self, state: &mut GameState, held: &[bool], events: &mut Vec<Event>) {
         while let Some(Reverse((g, tile, pay, dist))) = self.heap.pop() {
             let tile = tile as usize;
-            if state.owner(tile).is_some() {
+            // Ownership may have changed since the tile was queued (another empire took it).
+            let Some(previous) = self.may_enter(state, tile) else {
                 continue;
-            }
+            };
             if !state.map().terrain(tile).is_liveable() {
                 // Water: cross it without claiming.
                 if self.water_seen.get(&tile).is_some_and(|&seen| seen <= g) {
                     continue;
                 }
                 self.water_seen.insert(tile, g);
-                self.push_neighbors(state, tile, g, pay, dist);
+                self.push_neighbors(state, held, tile, g, pay, dist);
                 continue;
             }
-            let Some((price, army)) = self.price(state, g, pay) else {
+            let Some((price, army)) = self.price(state, held, tile, g, pay) else {
                 continue;
             };
             state.set_owner(tile, Some(self.seat), dist);
@@ -191,10 +217,21 @@ impl Agent {
                 Limit::Radius(_) | Limit::Tiles(_) => g,
             };
             self.claimed += 1;
-            events.push(Event::TileClaimed { seat: self.seat, tile: tile as u32 });
-            self.push_neighbors(state, tile, g, 0, dist);
+            match previous {
+                None => events.push(Event::TileClaimed { seat: self.seat, tile: tile as u32 }),
+                Some(from) => {
+                    self.captured += 1;
+                    events.push(Event::TileCaptured { seat: self.seat, from, tile: tile as u32 });
+                    if let Some(city) = state.city_at(tile).map(|c| c.id) {
+                        state.set_city_owner(city, self.seat);
+                        events.push(Event::CityCaptured { seat: self.seat, from, city });
+                    }
+                }
+            }
+            self.push_neighbors(state, held, tile, g, 0, dist);
             return;
         }
         self.done = true;
     }
 }
+

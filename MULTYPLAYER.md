@@ -105,7 +105,7 @@ Randomness, if we ever need it, comes from a PRNG seeded with `hash(gameId, turn
 | Order | Parameters | Notes |
 |---|---|---|
 | `PlaceCapital` | tile | Turn 0 only |
-| `SetBorder` | border tiles, stance (Attack / Defend / Hold) | Marks a part of the empire's border for this turn. Expand grows from Attack parts; Defend and Hold are not implemented yet |
+| `SetBorder` | border tiles, stance (Attack / Hold) | Marks a part of the empire's border for this turn. Expand grows from Attack parts (and captures enemy land at war); Hold tiles are costlier for enemies to capture. The Defend stance was dropped |
 | `Expand` | budget (one per turn) | Claims tiles cheapest first from the Attack border parts until the budget is spent; cost = effective terrain path cost. Enemy tiles allowed only at war (with defence multiplier) |
 | `BuildCity` | tile | Owned, liveable tile; extends vision and income radius |
 | `ImproveEconomy` | city, improvement type | E.g. farm/mine/port; boosts specific resources and may grant cost modifiers |

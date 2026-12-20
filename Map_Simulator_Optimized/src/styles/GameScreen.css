@@ -121,6 +121,8 @@
     cursor: crosshair;
     touch-action: none; /* pinch and drag are handled by the map, not the browser */
     user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none; /* no long-press menu on touch devices */
 }
 .game-map-frame.dragging { cursor: grabbing; }
 
@@ -248,3 +250,46 @@
 .draft-list .badge { font-size: 11px; padding: 1px 6px; border-radius: 8px; background: #3b82f6; color: #fff; }
 .draft-list .draft-cap { font-size: 11px; color: #9ab; }
 .draft-list .draft-cap.missing { color: #f0a050; }
+
+/* ---------------------------------------------------------------- diplomacy */
+.diplomacy-menu {
+    position: fixed;
+    z-index: 50;
+    min-width: 220px;
+    padding: 8px;
+    border-radius: 8px;
+    background: #1e2230;
+    border: 1px solid #3a4158;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 14px;
+}
+.diplomacy-menu-title { font-weight: 700; display: flex; align-items: center; gap: 6px; }
+.diplomacy-menu-status { color: #aab; font-size: 12px; margin-bottom: 2px; }
+.diplomacy-menu-empty { color: #889; font-size: 12px; }
+.diplomacy-menu { color: #e8eaf2; }
+.diplomacy-menu button {
+    text-align: left; display: flex; flex-direction: column; gap: 2px;
+    padding: 6px 10px; border-radius: 6px; cursor: pointer;
+    background: #2a3044; color: #e8eaf2; border: 1px solid #3a4158; font: inherit;
+}
+.diplomacy-menu button:hover:not(:disabled) { background: #343b54; }
+.diplomacy-menu button:disabled { opacity: 0.55; cursor: not-allowed; }
+.diplomacy-menu button small { color: #99a; font-size: 11px; }
+.diplomacy-menu button.danger:not(:disabled) { border-color: #c0392b; }
+.diplomacy-menu button.queued { border-color: #2ecc71; }
+.diplomacy-menu .swatch, .diplomacy-panel .swatch {
+    display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px;
+}
+.diplomacy-panel { margin-top: 12px; }
+.diplomacy-panel .proposal { padding: 6px 0; border-bottom: 1px solid #333a4d; }
+.diplomacy-panel .proposal .row { margin-top: 4px; }
+.diplomacy-panel .proposal button.active { outline: 2px solid #2ecc71; }
+.diplomacy-panel .relations { list-style: none; padding: 0; margin: 0; }
+.diplomacy-panel .relations li { display: flex; align-items: center; padding: 3px 0; }
+.diplomacy-panel .relations li span { margin-left: auto; font-size: 12px; }
+.diplomacy-panel .relations li.war span { color: #ff6b5b; }
+.diplomacy-panel .relations li.alliance span { color: #2ecc71; }
+.map-layer-switch .legend-hint { margin-left: 10px; color: #99a; font-size: 12px; }

@@ -6,7 +6,8 @@
 
 use engine_core::{
     CostTable, EconomySnapshot, Event, GameSettings, GameState, MISSING_COST, Map, Order,
-    OrderReport, PlayerSetup, Rules, Seat, apply_turn, land_share, rules,
+    OrderReport, PendingChange, PlayerSetup, Proposal, Relation, Rules, Seat, apply_turn, land_share,
+    rules,
 };
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -83,6 +84,27 @@ struct CityJson {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+struct RelationJson {
+    seat: Seat,
+    relation: &'static str,
+    war_since: Option<u32>,
+    truce_until: Option<u32>,
+    eliminated: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DiplomacyJson<'a> {
+    turn: u32,
+    alliance: Vec<Seat>,
+    max_alliance_size: u8,
+    relations: Vec<RelationJson>,
+    proposals: Vec<&'a Proposal>,
+    pending: Vec<&'a PendingChange>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct TileJson {
     terrain: char,
     resource: char,
@@ -112,6 +134,7 @@ pub struct Game {
     terrain_buffer: Vec<u32>,
     ownership_buffer: Vec<u32>,
     control_buffer: Vec<u32>,
+    diplomacy_buffer: Vec<u32>,
     /// Tiles claimed in the last `play_turn`, flattened `[seat, tile, seat, tile, ...]` in claim order.
     last_claims: Vec<u32>,
     /// Tiles the last `preview` would claim for the previewed seat.
@@ -178,28 +201,24 @@ impl Game {
     /// `[[0, [{"PlaceCapital": {"tile": 1234}}]]]`. Returns a `TurnJson`.
     pub fn play_turn(&mut self, orders_json: &str) -> Result<String, JsError> {
         let orders: Vec<(Seat, Vec<Order>)> = serde_json::from_str(orders_json).map_err(js)?;
-        let outcome = apply_turn(&self.state, &orders).map_err(js)?;
+        self.resolve(&orders)
+    }
 
-        self.last_claims.clear();
-        let mut events = Vec::new();
-        for event in &outcome.events {
-            match event {
-                Event::TileClaimed { seat, tile } => {
-                    self.last_claims.push(u32::from(*seat));
-                    self.last_claims.push(*tile);
-                }
-                other => events.push(other),
+    /// Like `play_turn`, but every seat not listed in `orders_json` is played by the bot
+    /// (`engine_core::bot`). Single player sends only its own seat.
+    pub fn play_turn_with_bots(&mut self, orders_json: &str) -> Result<String, JsError> {
+        let mut orders: Vec<(Seat, Vec<Order>)> = serde_json::from_str(orders_json).map_err(js)?;
+        for seat in 0..self.state.player_count() as Seat {
+            if !orders.iter().any(|(s, _)| *s == seat) {
+                orders.push((seat, engine_core::bot::plan_orders(&self.state, seat)));
             }
         }
-        let json = to_json(&TurnJson {
-            turn: outcome.state.turn(),
-            reports: &outcome.reports,
-            events,
-            tiles_claimed: self.last_claims.len() / 2,
-            winners: outcome.state.winners(),
-        });
-        self.state = outcome.state;
-        Ok(json)
+        self.resolve(&orders)
+    }
+
+    /// The orders the bot would send for `seat` this turn (JSON list), e.g. for debugging.
+    pub fn bot_orders(&self, seat: Seat) -> String {
+        to_json(&engine_core::bot::plan_orders(&self.state, seat))
     }
 
     /// Tiles claimed in the last turn, flattened `[seat, tile, ...]` in claim order (for animation).
@@ -287,6 +306,53 @@ impl Game {
         to_json(&empires)
     }
 
+    /// `seat`'s diplomacy: its relation with every other empire, its alliance, the proposals it
+    /// sent or received, and changes that take effect next turn.
+    pub fn diplomacy_json(&self, seat: Seat) -> String {
+        let s = &self.state;
+        if s.empire(seat).is_none() {
+            return "null".into();
+        }
+        let relations: Vec<RelationJson> = s
+            .empires()
+            .iter()
+            .filter(|e| e.seat != seat)
+            .map(|e| {
+                let pair = s.pair(seat, e.seat);
+                RelationJson {
+                    seat: e.seat,
+                    relation: match s.relation(seat, e.seat) {
+                        Relation::Peace => "peace",
+                        Relation::War => "war",
+                        Relation::Alliance => "alliance",
+                    },
+                    war_since: pair.at_war.then_some(pair.war_since),
+                    truce_until: (pair.truce_until > s.turn()).then_some(pair.truce_until),
+                    eliminated: e.eliminated,
+                }
+            })
+            .collect();
+        let involves = |a: Seat, b: Seat| a == seat || b == seat;
+        let proposals: Vec<&Proposal> = s.proposals().iter().filter(|p| involves(p.from, p.to)).collect();
+        let pending: Vec<&PendingChange> = s
+            .pending_changes()
+            .iter()
+            .filter(|c| match **c {
+                PendingChange::War { by, target } => involves(by, target),
+                PendingChange::Peace { a, b } | PendingChange::Alliance { a, b } => involves(a, b),
+            })
+            .collect();
+        let settings = s.settings();
+        to_json(&DiplomacyJson {
+            turn: s.turn(),
+            alliance: s.alliance_members(seat),
+            max_alliance_size: settings.max_alliance_size,
+            relations,
+            proposals,
+            pending,
+        })
+    }
+
     /// All cities as `CityJson`.
     pub fn cities_json(&self) -> String {
         let cities: Vec<CityJson> = self
@@ -360,6 +426,38 @@ impl Game {
         self.control_buffer.as_ptr()
     }
 
+    /// Relations as seen by `selected`: its own land blue, its allies green, empires at war with
+    /// it red, everyone else grey; neutral transparent. Pixels are 0xAABBGGRR.
+    pub fn render_diplomacy(&mut self, selected: Seat) {
+        const SELECTED: u32 = 0xffff_8a2f; // #2f8aff
+        const ALLY: u32 = 0xff4c_cc2e; // #2ecc4c
+        const WAR: u32 = 0xff3b_3bff; // #ff3b3b
+        const OTHER: u32 = 0xff80_8080; // #808080
+        let state = &self.state;
+        let colors: Vec<u32> = (0..state.player_count() as Seat)
+            .map(|seat| {
+                if state.empire(selected).is_none() {
+                    OTHER
+                } else if seat == selected {
+                    SELECTED
+                } else {
+                    match state.relation(selected, seat) {
+                        Relation::Alliance => ALLY,
+                        Relation::War => WAR,
+                        Relation::Peace => OTHER,
+                    }
+                }
+            })
+            .collect();
+        self.diplomacy_buffer.par_iter_mut().enumerate().for_each(|(tile, pixel)| {
+            *pixel = state.owner(tile).map_or(0, |seat| colors[seat as usize]);
+        });
+    }
+
+    pub fn diplomacy_ptr(&self) -> *const u32 {
+        self.diplomacy_buffer.as_ptr()
+    }
+
     /// Median control per grid cell of `cell × cell` tiles, row-major with
     /// `ceil(width / cell)` columns; 255 = no owned tile in the cell.
     /// The border part of `seat` from tile `a` to tile `b`: both ends snap to the nearest border
@@ -372,6 +470,11 @@ impl Game {
     /// All border tiles of `seat` (owned tiles touching a tile it doesn't own).
     pub fn border_tiles(&self, seat: Seat) -> Vec<u32> {
         engine_core::border::border_tiles(&self.state, seat)
+    }
+
+    /// Border tiles of every empire (owned tiles touching a tile with a different owner).
+    pub fn all_border_tiles(&self) -> Vec<u32> {
+        engine_core::border::all_border_tiles(&self.state)
     }
 
     pub fn control_grid(&self, cell: usize) -> Vec<u8> {
@@ -387,6 +490,7 @@ impl Game {
             terrain_buffer: vec![0xFF000000; size],
             ownership_buffer: vec![0; size],
             control_buffer: vec![0; size],
+            diplomacy_buffer: vec![0; size],
             last_claims: Vec::new(),
             preview_claims: Vec::new(),
         };
@@ -401,4 +505,37 @@ fn control_color(control: u8) -> u32 {
     let c = u32::from(control.min(100));
     let (r, g) = if c <= 50 { (255, c * 255 / 50) } else { ((100 - c) * 255 / 50, 255) };
     0xFF00_0000 | (40 << 16) | (g << 8) | r
+}
+
+impl Game {
+    fn resolve(&mut self, orders: &[(Seat, Vec<Order>)]) -> Result<String, JsError> {
+        let outcome = apply_turn(&self.state, orders).map_err(js)?;
+
+        self.last_claims.clear();
+        let mut events = Vec::new();
+        for event in &outcome.events {
+            match event {
+                Event::TileClaimed { seat, tile } => {
+                    self.last_claims.push(u32::from(*seat));
+                    self.last_claims.push(*tile);
+                }
+                // Captures animate like claims; their count is in the `Expanded` report, so the
+                // (possibly thousands of) per-tile events aren't sent to JS.
+                Event::TileCaptured { seat, tile, .. } => {
+                    self.last_claims.push(u32::from(*seat));
+                    self.last_claims.push(*tile);
+                }
+                other => events.push(other),
+            }
+        }
+        let json = to_json(&TurnJson {
+            turn: outcome.state.turn(),
+            reports: &outcome.reports,
+            events,
+            tiles_claimed: self.last_claims.len() / 2,
+            winners: outcome.state.winners(),
+        });
+        self.state = outcome.state;
+        Ok(json)
+    }
 }

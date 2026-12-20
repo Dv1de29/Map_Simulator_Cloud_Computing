@@ -13,7 +13,7 @@ interface BorderLayerProps {
     drag: BorderDragPreview | null;
 }
 
-const BORDER_HINT = 0x66ffffff; // faint white
+const BORDER_HINT = 0xff000000; // black (pixels are 0xAABBGGRR)
 const DRAG = 0xffffffff;        // white
 
 /** Border parts in their stance colour (the selected one brighter), the part being dragged, and

@@ -29,7 +29,7 @@ pub const MAX_EMPIRES: usize = u8::MAX as usize;
 pub const MAX_PLAYERS: usize = 8;
 
 /// Prefix byte of `to_bytes`. Bump it whenever the serialized layout changes.
-pub const STATE_FORMAT_VERSION: u8 = 9;
+pub const STATE_FORMAT_VERSION: u8 = 10;
 
 /// Game rules chosen in the lobby; locked once the game starts.
 /// Lobby-only values (turn duration, max players) live on the server, not here.
@@ -134,8 +134,37 @@ pub struct City {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairState {
     pub at_war: bool,
+    /// Turn the current war started (meaningful while `at_war`).
+    pub war_since: u32,
     /// War can't be declared while `turn < truce_until`.
     pub truce_until: u32,
+}
+
+/// What a proposal offers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ProposalKind {
+    Alliance,
+    Peace,
+}
+
+/// An open offer from one empire to another, answered with `Order::RespondProposal`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Proposal {
+    pub id: u32,
+    pub from: Seat,
+    pub to: Seat,
+    pub kind: ProposalKind,
+    /// Turn it was made; it can be answered from the next turn and expires after
+    /// `proposal_expiry_turns`.
+    pub turn: u32,
+}
+
+/// A diplomatic change decided this turn that takes effect at the start of the next one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PendingChange {
+    War { by: Seat, target: Seat },
+    Peace { a: Seat, b: Seat },
+    Alliance { a: Seat, b: Seat },
 }
 
 /// The relation between two empires, derived from alliance membership and `PairState`.
@@ -162,6 +191,11 @@ pub struct GameState {
     /// Indexed by seat. Members of the same alliance are allied with each other; alliance is
     /// derived from this, never stored in `pairs`, so the two can't disagree.
     alliances: Vec<Option<AllianceId>>,
+    /// Open proposals, oldest first.
+    proposals: Vec<Proposal>,
+    next_proposal_id: u32,
+    /// Diplomatic changes that take effect at the start of the next turn.
+    pending: Vec<PendingChange>,
     settings: GameSettings,
     turn: u32,
     seed: u64,
@@ -218,6 +252,9 @@ impl GameState {
             next_city_id: 0,
             pairs: vec![PairState::default(); n * n],
             alliances: vec![None; n],
+            proposals: Vec::new(),
+            next_proposal_id: 0,
+            pending: Vec::new(),
             settings,
             turn: 0,
             seed,
@@ -307,6 +344,22 @@ impl GameState {
         self.pairs[a as usize * self.player_count() + b as usize]
     }
 
+    pub fn proposals(&self) -> &[Proposal] {
+        &self.proposals
+    }
+
+    pub fn pending_changes(&self) -> &[PendingChange] {
+        &self.pending
+    }
+
+    /// Members of `seat`'s alliance (including itself), or just `[seat]`.
+    pub fn alliance_members(&self, seat: Seat) -> Vec<Seat> {
+        match self.alliance(seat) {
+            Some(id) => (0..self.player_count() as Seat).filter(|&s| self.alliance(s) == Some(id)).collect(),
+            None => vec![seat],
+        }
+    }
+
     /// Diplomatic relation between two different empires.
     pub fn relation(&self, a: Seat, b: Seat) -> Relation {
         match (self.alliance(a), self.alliance(b)) {
@@ -339,6 +392,32 @@ impl GameState {
 
     pub(crate) fn set_alliance(&mut self, seat: Seat, alliance: Option<AllianceId>) {
         self.alliances[seat as usize] = alliance;
+    }
+
+    pub(crate) fn add_proposal(&mut self, from: Seat, to: Seat, kind: ProposalKind) -> u32 {
+        let id = self.next_proposal_id;
+        self.next_proposal_id += 1;
+        self.proposals.push(Proposal { id, from, to, kind, turn: self.turn });
+        id
+    }
+
+    pub(crate) fn proposals_mut(&mut self) -> &mut Vec<Proposal> {
+        &mut self.proposals
+    }
+
+    pub(crate) fn pending_mut(&mut self) -> &mut Vec<PendingChange> {
+        &mut self.pending
+    }
+
+    pub(crate) fn set_city_owner(&mut self, city: CityId, owner: Seat) {
+        if let Some(c) = self.cities.iter_mut().find(|c| c.id == city) {
+            c.owner = owner;
+        }
+    }
+
+    /// The lowest alliance id no empire uses.
+    pub(crate) fn free_alliance_id(&self) -> AllianceId {
+        (0..=AllianceId::MAX).find(|id| !self.alliances.contains(&Some(*id))).unwrap_or(AllianceId::MAX)
     }
 
     pub(crate) fn add_city(&mut self, tile: u32, owner: Seat, level: u8) -> CityId {
@@ -449,6 +528,20 @@ impl GameState {
                 }
             }
         }
+        for p in &self.proposals {
+            if p.from as usize >= n || p.to as usize >= n || p.from == p.to || p.id >= self.next_proposal_id {
+                return Err(format!("proposal {} is invalid", p.id));
+            }
+        }
+        for change in &self.pending {
+            let (a, b) = match *change {
+                PendingChange::War { by, target } => (by, target),
+                PendingChange::Peace { a, b } | PendingChange::Alliance { a, b } => (a, b),
+            };
+            if a as usize >= n || b as usize >= n || a == b {
+                return Err("pending diplomatic change has invalid seats".into());
+            }
+        }
         if let Some(&bad) = self.winners.iter().find(|&&s| s as usize >= n) {
             return Err(format!("winner seat {bad} but only {n} players"));
         }
@@ -489,7 +582,7 @@ mod tests {
         state.set_owner(11, Some(2), 0);
         let city = state.add_city(0, 0, 1);
         state.empire_mut(0).capital_city = Some(city);
-        state.set_pair(0, 2, PairState { at_war: true, truce_until: 0 });
+        state.set_pair(0, 2, PairState { at_war: true, war_since: 0, truce_until: 0 });
         state.set_alliance(0, Some(1));
         state.set_alliance(1, Some(1));
         state.add_modifier(
@@ -621,7 +714,7 @@ mod tests {
         assert_eq!(sample_state().state_hash(), GOLDEN_HASH);
     }
 
-    const GOLDEN_HASH: u64 = 17555349347283623622;
+    const GOLDEN_HASH: u64 = 2039925231769179542;
 
     #[test]
     fn from_bytes_rejects_bad_input() {
@@ -652,7 +745,7 @@ mod tests {
         ));
 
         let mut state = sample_state();
-        state.pairs[1] = PairState { at_war: true, truce_until: 0 }; // 0→1 war but not 1→0
+        state.pairs[1] = PairState { at_war: true, war_since: 0, truce_until: 0 }; // 0→1 war but not 1→0
         assert!(matches!(
             GameState::from_bytes(&state.to_bytes()),
             Err(EngineError::InvalidState(_))

@@ -9,6 +9,8 @@ import type { MapLayerMode } from '../types';
 
 interface ColorLayerProps {
     layer: MapLayerMode;
+    /** Empire whose relations the diplomacy layer shows. */
+    diplomacySeat: number;
     empires: EmpireInfo[];
     animation: Uint32Array | null;
     onAnimationDone: () => void;
@@ -19,7 +21,7 @@ interface ColorLayerProps {
  * the canvas still shows the previous turn and the animation paints the new claims; the final
  * redraw happens once it's done.
  */
-export function ColorLayer({ layer, empires, animation, onAnimationDone }: ColorLayerProps) {
+export function ColorLayer({ layer, diplomacySeat, empires, animation, onAnimationDone }: ColorLayerProps) {
     const { game, memory, width, height, revision } = useMapData();
     const ref = useRef<HTMLCanvasElement>(null);
 
@@ -30,11 +32,14 @@ export function ColorLayer({ layer, empires, animation, onAnimationDone }: Color
         if (layer === 'control') {
             game.render_control();
             blitWasmImage(ctx, memory, game.control_ptr(), width, height);
+        } else if (layer === 'diplomacy') {
+            game.render_diplomacy(diplomacySeat);
+            blitWasmImage(ctx, memory, game.diplomacy_ptr(), width, height);
         } else {
             game.render_ownership();
             blitWasmImage(ctx, memory, game.ownership_ptr(), width, height);
         }
-    }, [game, memory, width, height, revision, animation, layer]);
+    }, [game, memory, width, height, revision, animation, layer, diplomacySeat]);
 
     // Claims are animated in empire colours, so only on the territory layer.
     useClaimAnimation(ref, {

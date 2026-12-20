@@ -6,6 +6,7 @@
  *     ├ MapSpace           zoomed/panned by a CSS transform; one pixel per tile
  *     │ ├ TerrainLayer
  *     │ ├ ColorLayer       territory or control colours, plus the end-of-turn claim animation
+ *     │ ├ EmpireBordersLayer every empire's border in black
  *     │ ├ PreviewLayer     tiles the queued orders would claim
  *     │ └ BorderLayer      border parts by stance, the part being dragged, the border hint
  *     ├ *Overlay           screen-resolution canvases (grid, markers, drag line): same size at every zoom
@@ -25,6 +26,7 @@ import { ZoomControls } from './map/components/ZoomControls';
 import { TerrainLayer } from './map/layers/TerrainLayer';
 import { ColorLayer } from './map/layers/ColorLayer';
 import { PreviewLayer } from './map/layers/PreviewLayer';
+import { EmpireBordersLayer } from './map/layers/EmpireBordersLayer';
 import { BorderLayer } from './map/layers/BorderLayer';
 import { BorderDragOverlay } from './map/overlays/BorderDragOverlay';
 import { useBorderDrag } from './map/hooks/useBorderDrag';
@@ -40,6 +42,8 @@ interface GameMapProps {
     game: Game;
     /** What the colour layer shows: empire colours, or zone of control (red low → green full). */
     layer: MapLayerMode;
+    /** Empire whose relations the diplomacy layer shows (default: seat 0). */
+    diplomacySeat?: number;
     memory: WebAssembly.Memory;
     /** Bumped whenever the game state changed and layers must be redrawn. */
     revision: number;
@@ -52,6 +56,7 @@ interface GameMapProps {
     onAnimationDone: () => void;
     onTileClick: (tile: number) => void;
     onTileHover: (tile: number | null) => void;
+    onTileRightClick?: (tile: number, clientX: number, clientY: number) => void;
     /** The player's seat (border selection works on their border). */
     seat: number;
     /** Border tool active: dragging along the border selects a part instead of panning. */
@@ -75,11 +80,13 @@ function GameMap(props: GameMapProps) {
 
     return (
         <MapProvider game={game} memory={memory} revision={revision}>
-            <MapViewport onTileClick={props.onTileClick} onTileHover={props.onTileHover} borderDrag={borderDrag}>
+            <MapViewport onTileClick={props.onTileClick} onTileHover={props.onTileHover}
+                onTileRightClick={props.onTileRightClick} borderDrag={borderDrag}>
                 <MapSpace>
                     <TerrainLayer />
-                    <ColorLayer layer={layer} empires={empires} animation={animation}
+                    <ColorLayer layer={layer} diplomacySeat={props.diplomacySeat ?? 0} empires={empires} animation={animation}
                         onAnimationDone={props.onAnimationDone} />
+                    <EmpireBordersLayer hidden={animation !== null} />
                     <PreviewLayer tiles={previewTiles} />
                     <BorderLayer border={border} parts={borderParts} selectedId={selectedPartId} drag={drag} />
                 </MapSpace>

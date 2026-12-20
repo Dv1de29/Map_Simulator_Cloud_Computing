@@ -5,10 +5,13 @@ import { useSettingsController, useSettingsSelector } from '../context/Context';
 import Slider from '../components/Slider';
 import GameMap, { type MapLayerMode } from './GameMap';
 import { addBorderPart, STANCE_COLOR, STANCES, type BorderPart } from './map/borderParts';
-import { colorIntToHex, coords, describeOrder, describeResult, describeTile } from './describe';
+import { colorIntToHex, coords, describeEvent, describeOrder, describeResult, describeTile } from './describe';
 import type {
-    CityInfo, EmpireInfo, Order, OrderReport, PreviewResult, RulesInfo, Stance, TileInfo, TurnResult,
+    CityInfo, DiplomacyInfo, EmpireInfo, Order, OrderReport, PreviewResult, RulesInfo, Stance, TileInfo, TurnResult,
 } from './types';
+import { DiplomacyMenu } from './diplomacy/DiplomacyMenu';
+import { DiplomacyPanel } from './diplomacy/DiplomacyPanel';
+import { actionOrder, queuedAction, type DiplomacyAction } from './diplomacy/diplomacyOrders';
 import SetupScreen, { type StartedGame } from './setup/SetupScreen';
 import { decodeSave, encodeSave, SAVE_FILE_EXTENSION } from './io/saveFile';
 import { downloadFile, fileSafe, pickTextFile } from './io/files';
@@ -52,6 +55,10 @@ function GameScreen() {
     const [animation, setAnimation] = useState<Uint32Array | null>(null);
     const [hover, setHover] = useState<{ tile: number; info: TileInfo } | null>(null);
     const [layer, setLayer] = useState<MapLayerMode>('territory');
+    // Diplomacy menu opened by right-clicking another empire's tile.
+    const [menu, setMenu] = useState<{ seat: number; x: number; y: number } | null>(null);
+    // Empire whose relations the Diplomacy view shows; null = your own.
+    const [diplomacyPick, setDiplomacyPick] = useState<number | null>(null);
 
     const game = gameRef.current;
     const bump = () => setRevision(r => r + 1);
@@ -65,9 +72,10 @@ function GameScreen() {
             rules: JSON.parse(game.rules_json()) as RulesInfo,
             turn: game.turn(),
             winners: Array.from(game.winners()),
+            diplomacy: JSON.parse(game.diplomacy_json(playerSeat)) as DiplomacyInfo | null,
         };
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [game, revision]);
+    }, [game, revision, playerSeat]);
 
     const me = info?.empires[playerSeat];
     const hasCapital = me?.capitalTile != null;
@@ -83,6 +91,7 @@ function GameScreen() {
     const reserved = cityGold + expandBudget;
     const remaining = Math.max(0, available - reserved);
     const selectedPart = parts.find(p => p.id === selectedPartId) ?? null;
+    const diplomacySeat = diplomacyPick !== null && info?.empires[diplomacyPick] ? diplomacyPick : playerSeat;
 
     // Everything sent for this turn: capital/cities, then the border parts, then one Expand that
     // grows from the Attack parts.
@@ -135,6 +144,7 @@ function GameScreen() {
         setLastTurn(null);
         setAnimation(null);
         setHover(null);
+        setDiplomacyPick(null);
         bump();
     };
 
@@ -148,7 +158,7 @@ function GameScreen() {
     const playTurn = () => {
         if (!game) return;
         try {
-            const result = JSON.parse(game.play_turn(JSON.stringify([[playerSeat, orders]]))) as TurnResult;
+            const result = JSON.parse(game.play_turn_with_bots(JSON.stringify([[playerSeat, orders]]))) as TurnResult;
             setLastTurn({ result, orders });
             setAnimation(game.claims());
             clearTurnOrders(); // border parts last one turn
@@ -162,7 +172,14 @@ function GameScreen() {
     const toggleTool = (next: Exclude<Tool, null>) => setTool(t => (t === next ? null : next));
 
     const onTileClick = (tile: number) => {
-        if (!game || game.is_over() || tool === null) return;
+        if (!game) return;
+        // In the Diplomacy view a click picks whose relations are shown (neutral land: your own).
+        if (layer === 'diplomacy') {
+            const owner = (JSON.parse(game.tile_json(tile)) as TileInfo | null)?.owner ?? null;
+            setDiplomacyPick(owner);
+            return;
+        }
+        if (game.is_over() || tool === null) return;
         if (tool === 'capital') {
             setQueue(q => [...q.filter(o => !('PlaceCapital' in o)), { PlaceCapital: { tile } }]);
         } else if (tool === 'border') {
@@ -172,6 +189,31 @@ function GameScreen() {
             setQueue(q => [...q, { BuildCity: { tile } }]);
         }
         setError(null);
+    };
+
+    const onTileRightClick = (tile: number, x: number, y: number) => {
+        if (!game || game.is_over()) return;
+        const owner = (JSON.parse(game.tile_json(tile)) as TileInfo | null)?.owner ?? null;
+        setMenu(owner !== null && owner !== playerSeat ? { seat: owner, x, y } : null);
+    };
+
+    // Queue a diplomacy action towards `target`, or cancel it if it's already queued.
+    const toggleDiplomacy = (action: DiplomacyAction, target: number) => {
+        setQueue(q => {
+            const isTarget = (o: Order) => queuedAction([o], target) !== null;
+            return queuedAction(q, target) === action ? q.filter(o => !isTarget(o)) : [...q.filter(o => !isTarget(o)), actionOrder(action, target)];
+        });
+    };
+
+    // Answer a proposal; choosing the same answer again cancels it.
+    const respond = (proposal: number, accept: boolean) => {
+        setQueue(q => {
+            const same = (o: Order) => 'RespondProposal' in o && o.RespondProposal.proposal === proposal;
+            const prev = q.find(same);
+            const rest = q.filter(o => !same(o));
+            return prev && 'RespondProposal' in prev && prev.RespondProposal.accept === accept
+                ? rest : [...rest, { RespondProposal: { proposal, accept } }];
+        });
     };
 
     const onTileHover = (tile: number | null) => {
@@ -284,7 +326,7 @@ function GameScreen() {
                         </div>
                         <p className="hint">
                             {tool === 'capital' && 'Click a land tile to place your capital. It claims the area around it for free.'}
-                            {tool === 'border' && 'Drag along your border from one point to another to mark a part of it, then pick its stance under the map. Expansion grows only from Attack parts. Click a part to select it; drag elsewhere to pan.'}
+                            {tool === 'border' && 'Drag along your border from one point to another to mark a part of it, then pick its stance under the map. Attack parts expand (and capture enemy land when at war); Hold parts are harder for enemies to capture. Click a part to select it; drag elsewhere to pan.'}
                             {tool === 'city' && 'Click a tile in your territory. Each city adds income every turn.'}
                             {tool === null && 'No tool selected: drag to pan, hover for tile info. Pick a tool above to act on the map.'}
                         </p>
@@ -330,7 +372,7 @@ function GameScreen() {
                                         <div>
                                             <div>
                                                 {part && <i className="swatch" style={{ background: STANCE_COLOR[part.stance] }} />}
-                                                {describeOrder(order, width)}
+                                                {describeOrder(order, width, names)}
                                             </div>
                                             {status && <div className={status.ok ? 'ok' : 'bad'}>{status.text}</div>}
                                         </div>
@@ -342,22 +384,25 @@ function GameScreen() {
                         <button className="primary" disabled={animation !== null} onClick={playTurn}>
                             Play turn {orders.length === 0 ? '(pass)' : ''}
                         </button>
+                        {info.diplomacy && (
+                            <DiplomacyPanel me={playerSeat} names={names} empires={info.empires}
+                                diplomacy={info.diplomacy} queue={queue} onRespond={respond} />
+                        )}
                     </>
                 )}
 
                 {lastTurn && (
                     <div className="report">
                         <h3>Turn {lastTurn.result.turn - 1} results</h3>
-                        {lastTurn.result.events.map((e, i) => 'Income' in e && e.Income.seat === playerSeat
-                            ? <div key={`e${i}`} className="ok">
-                                Income: +{e.Income.amount} gold, +{e.Income.army} army
-                                {e.Income.army_lost > 0 && <span className="bad"> ({e.Income.army_lost} lost: army cap)</span>}
-                            </div> : null)}
+                        {lastTurn.result.events.map((e, i) => {
+                            const text = describeEvent(e, playerSeat, names);
+                            return text && <div key={`e${i}`} className={text.ok ? 'ok' : 'bad'}>{text.text}</div>;
+                        })}
                         {lastTurn.result.reports.filter(r => r.seat === playerSeat).map(r => {
                             const status = describeResult(r);
                             return (
                                 <div key={r.index}>
-                                    <div>{describeOrder(lastTurn.orders[r.index], width)}</div>
+                                    <div>{describeOrder(lastTurn.orders[r.index], width, names)}</div>
                                     <div className={status.ok ? 'ok' : 'bad'}>{status.text}</div>
                                 </div>
                             );
@@ -390,6 +435,18 @@ function GameScreen() {
                     <button className={layer === 'control' ? 'active' : ''} onClick={() => setLayer('control')}>
                         Control
                     </button>
+                    <button className={layer === 'diplomacy' ? 'active' : ''} onClick={() => setLayer('diplomacy')}>
+                        Diplomacy
+                    </button>
+                    {layer === 'diplomacy' && (
+                        <span className="legend">
+                            <i style={{ background: '#2f8aff' }} /> {names[diplomacySeat] || `Empire ${diplomacySeat + 1}`}
+                            <i style={{ background: '#2ecc4c' }} /> allies
+                            <i style={{ background: '#ff3b3b' }} /> at war
+                            <i style={{ background: '#808080' }} /> peace
+                            <span className="legend-hint">click an empire to select it</span>
+                        </span>
+                    )}
                     {layer === 'control' && (
                         <span className="legend">
                             <i style={{ background: '#ff2828' }} /> low
@@ -401,6 +458,7 @@ function GameScreen() {
                 <GameMap
                     game={game}
                     layer={layer}
+                    diplomacySeat={diplomacySeat}
                     memory={memory}
                     revision={revision}
                     empires={info.empires}
@@ -408,7 +466,7 @@ function GameScreen() {
                     queue={queue}
                     previewTiles={preview.tiles}
                     seat={playerSeat}
-                    selectingBorder={tool === 'border' && hasCapital && !game.is_over()}
+                    selectingBorder={tool === 'border' && hasCapital && !game.is_over() && layer !== 'diplomacy'}
                     borderParts={parts}
                     selectedPartId={selectedPartId}
                     onBorderDrawn={onBorderDrawn}
@@ -416,7 +474,13 @@ function GameScreen() {
                     onAnimationDone={() => setAnimation(null)}
                     onTileClick={onTileClick}
                     onTileHover={onTileHover}
+                    onTileRightClick={onTileRightClick}
                 />
+                {menu && info.diplomacy && info.empires[menu.seat] && (
+                    <DiplomacyMenu x={menu.x} y={menu.y} target={info.empires[menu.seat]} me={playerSeat} names={names}
+                        diplomacy={info.diplomacy} queue={queue}
+                        onToggle={action => toggleDiplomacy(action, menu.seat)} onClose={() => setMenu(null)} />
+                )}
                 <div className="stance-row">
                     <span className="stance-label">
                         {selectedPart ? `Border part · ${selectedPart.tiles.length} tiles` : 'Select a border part'}
