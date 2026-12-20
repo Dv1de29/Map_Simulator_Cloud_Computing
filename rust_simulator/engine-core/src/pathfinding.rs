@@ -2,6 +2,7 @@ use std::{cmp::Ordering, collections::BinaryHeap};
 
 use crate::{
     cost::{CostTable, step_cost},
+    error::EngineError,
     map::Map,
 };
 
@@ -63,8 +64,14 @@ impl PartialOrd for AutoGrowState {
     }
 }
 
-/// Path cost from `start_index` to every tile. Unreachable tiles are `u32::MAX`.
-pub fn distance_map(map: &Map, start_index: usize, costs: &CostTable) -> Vec<u32> {
+/// Path cost from `(start_x, start_y)` to every tile. Unreachable tiles are `u32::MAX`.
+pub fn distance_map(
+    map: &Map,
+    start_x: usize,
+    start_y: usize,
+    costs: &CostTable,
+) -> Result<Vec<u32>, EngineError> {
+    let start_index = map.index_of(start_x, start_y)?;
     let mut dist = vec![u32::MAX; map.len()];
     let mut pq = BinaryHeap::new();
 
@@ -89,7 +96,7 @@ pub fn distance_map(map: &Map, start_index: usize, costs: &CostTable) -> Vec<u32
         }
     }
 
-    dist
+    Ok(dist)
 }
 
 #[cfg(test)]
@@ -101,30 +108,39 @@ mod tests {
     #[test]
     fn distances_on_a_line() {
         // P P M P
-        let map = Map::parse("PPMP", None);
-        assert_eq!(distance_map(&map, 0, &COSTS), vec![0, 15, 95, 110]);
+        let map = Map::parse("PPMP", None).unwrap();
+        assert_eq!(distance_map(&map, 0, 0, &COSTS).unwrap(), vec![0, 15, 95, 110]);
     }
 
     #[test]
     fn water_transition_adds_penalty() {
         // Entering water costs water (25) + transition (25 × 3)
-        let map = Map::parse("PW", None);
-        assert_eq!(distance_map(&map, 0, &COSTS)[1], 25 + 75);
+        let map = Map::parse("PW", None).unwrap();
+        assert_eq!(distance_map(&map, 0, 0, &COSTS).unwrap()[1], 25 + 75);
     }
 
     #[test]
     fn takes_the_cheaper_detour() {
         // P M P
         // P P P   around the mountain (4 × 15 = 60) beats over it (80 + 15)
-        let map = Map::parse("PMP\nPPP", None);
-        assert_eq!(distance_map(&map, 0, &COSTS)[2], 60);
+        let map = Map::parse("PMP\nPPP", None).unwrap();
+        assert_eq!(distance_map(&map, 0, 0, &COSTS).unwrap()[2], 60);
     }
 
     #[test]
     fn unknown_tiles_block_movement() {
         // P ? P   the only path crosses an unknown tile
-        let map = Map::parse("P?P", None);
-        assert_eq!(distance_map(&map, 0, &COSTS), vec![0, u32::MAX, u32::MAX]);
+        let map = Map::parse("P?P", None).unwrap();
+        assert_eq!(distance_map(&map, 0, 0, &COSTS).unwrap(), vec![0, u32::MAX, u32::MAX]);
+    }
+
+    #[test]
+    fn rejects_start_outside_the_map() {
+        let map = Map::parse("PP", None).unwrap();
+        assert_eq!(
+            distance_map(&map, 2, 0, &COSTS),
+            Err(EngineError::OutOfBounds { x: 2, y: 0 })
+        );
     }
 
     #[test]

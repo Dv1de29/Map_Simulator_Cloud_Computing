@@ -3,7 +3,7 @@
 
 mod colors;
 
-use engine_core::{CostTable, MISSING_COST, Resource, Terrain};
+use engine_core::{CostTable, EngineError, MISSING_COST, Resource, Terrain};
 use rayon::prelude::*;
 use wasm_bindgen::prelude::*;
 
@@ -27,8 +27,9 @@ pub struct World {
 
 #[wasm_bindgen]
 impl World {
-    pub fn new(map_str: &str, value_str: Option<String>) -> World {
-        let core = engine_core::World::new(map_str, value_str.as_deref());
+    /// Throws if the map is empty or not rectangular, or the resource map's size doesn't match.
+    pub fn new(map_str: &str, value_str: Option<String>) -> Result<World, JsError> {
+        let core = engine_core::World::new(map_str, value_str.as_deref()).map_err(js_error)?;
         let size = core.map().len();
 
         let mut world = World {
@@ -42,7 +43,7 @@ impl World {
 
         // Render immediately upon creation
         world.render_terrain();
-        world
+        Ok(world)
     }
 
     pub fn width(&self) -> usize {
@@ -53,9 +54,9 @@ impl World {
         self.core.height()
     }
 
-    /// Loading just resource data
-    pub fn import_resource_data(&mut self, resource_data: String) {
-        self.core.map_mut().import_resources(&resource_data);
+    /// Loading just resource data. Throws if its size doesn't match the map.
+    pub fn import_resource_data(&mut self, resource_data: String) -> Result<(), JsError> {
+        self.core.map_mut().import_resources(&resource_data).map_err(js_error)
     }
 
     // ---------------------------------------------------------------- rendering
@@ -133,7 +134,7 @@ impl World {
 
     // ---------------------------------------------------------------- empires
 
-    /// adding an empire capital
+    /// adding an empire capital; returns false (and changes nothing) if the position or settings are invalid
     pub fn add_empire(
         &mut self,
         x: usize,
@@ -143,7 +144,9 @@ impl World {
         size: u32,
         settings: Vec<u32>,
     ) -> bool {
-        self.core.add_empire(x, y, empire_id, color, size, &settings)
+        self.core
+            .add_empire(x, y, empire_id, color, size, &settings)
+            .is_ok()
     }
 
     /// updating empire color
@@ -151,9 +154,11 @@ impl World {
         self.core.set_empire_color(empire_id, color);
     }
 
-    /// changing empire settings
-    pub fn set_empire_settings(&mut self, empire_id: u32, settings: Vec<u32>) {
-        self.core.set_empire_settings(empire_id, &settings);
+    /// changing empire settings. Throws if the settings length is wrong or the empire doesn't exist.
+    pub fn set_empire_settings(&mut self, empire_id: u32, settings: Vec<u32>) -> Result<(), JsError> {
+        self.core
+            .set_empire_settings(empire_id, &settings)
+            .map_err(js_error)
     }
 
     /// deleting an empire
@@ -171,9 +176,10 @@ impl World {
         empire_id: u32,
         settings: Vec<u32>,
     ) {
-        let start_index = start_y * self.core.width() + start_x;
         let costs = CostTable::from_slice(&settings, MISSING_COST);
-        self.dist_map = engine_core::distance_map(self.core.map(), start_index, &costs);
+        // An invalid start (outside the map) clears the preview instead of crashing.
+        self.dist_map = engine_core::distance_map(self.core.map(), start_x, start_y, &costs)
+            .unwrap_or_else(|_| vec![u32::MAX; self.core.map().len()]);
     }
 
     pub fn auto_grow(&mut self, size: u32, use_resources: bool) {
@@ -226,6 +232,10 @@ impl World {
     pub fn export_resource_to_string(&self) -> String {
         self.core.map().resources_to_string()
     }
+}
+
+fn js_error(err: EngineError) -> JsError {
+    JsError::new(&err.to_string())
 }
 
 /// Tile indices inside a circular brush of `diameter` centred on `(center_x, center_y)`, clipped to the map.

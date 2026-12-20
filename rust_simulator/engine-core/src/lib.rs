@@ -6,6 +6,7 @@
 //! See RUST_IMPLEMENTATION.md at the repository root.
 
 pub mod cost;
+pub mod error;
 pub mod map;
 pub mod pathfinding;
 pub mod resource;
@@ -13,6 +14,7 @@ pub mod terrain;
 pub mod world;
 
 pub use cost::{CostTable, MISSING_COST, step_cost};
+pub use error::EngineError;
 pub use map::Map;
 pub use pathfinding::distance_map;
 pub use resource::Resource;

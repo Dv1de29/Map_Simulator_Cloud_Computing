@@ -4,7 +4,8 @@
 use std::collections::{BTreeMap, BinaryHeap};
 
 use crate::{
-    cost::{CostTable, MISSING_COST, step_cost},
+    cost::{CostTable, step_cost},
+    error::EngineError,
     map::Map,
     pathfinding::{AutoGrowState, State},
 };
@@ -36,8 +37,8 @@ pub struct World {
 }
 
 impl World {
-    pub fn new(map_str: &str, resource_str: Option<&str>) -> World {
-        World::from_map(Map::parse(map_str, resource_str))
+    pub fn new(map_str: &str, resource_str: Option<&str>) -> Result<World, EngineError> {
+        Ok(World::from_map(Map::parse(map_str, resource_str)?))
     }
 
     pub fn from_map(map: Map) -> World {
@@ -79,8 +80,8 @@ impl World {
         self.empires.get(&empire_id).map(|e| e.color)
     }
 
-    /// Places an empire's capital at `(x, y)` and claims `size` tiles around it.
-    /// Returns `false` if the capital tile isn't liveable.
+    /// Places an empire's capital at `(x, y)` and claims up to `size` neutral tiles around it,
+    /// cheapest first. Nothing changes if the input is invalid.
     pub fn add_empire(
         &mut self,
         x: usize,
@@ -89,26 +90,21 @@ impl World {
         color: u32,
         size: u32,
         settings: &[u32],
-    ) -> bool {
-        if settings.len() != 8 {
-            panic!("Settings empire must have length 8");
-        }
-
-        let index = y * self.width() + x;
-        if index < self.owners.len() {
-            self.owners[index] = empire_id;
-            self.dist_vector[index] = 0;
-        }
-
+    ) -> Result<(), EngineError> {
+        let costs = parse_settings(settings)?;
+        let index = self.map.index_of(x, y)?;
         if !self.map.terrain(index).is_liveable() {
-            return false;
+            return Err(EngineError::NotLiveable { x, y });
+        }
+        let owner = self.owners[index];
+        if owner != 0 && owner != empire_id {
+            return Err(EngineError::TileOwned { x, y, owner });
         }
 
-        let costs = CostTable::from_slice(settings, MISSING_COST);
         self.empires
             .insert(empire_id, Empire::new(empire_id, color, size, costs, index));
-        self.calc_territory(index, empire_id, size);
-        true
+        self.claim_territory(index, empire_id, &costs, size);
+        Ok(())
     }
 
     pub fn set_empire_color(&mut self, empire_id: u32, color: u32) {
@@ -117,13 +113,14 @@ impl World {
         }
     }
 
-    pub fn set_empire_settings(&mut self, empire_id: u32, settings: &[u32]) {
-        if settings.len() != 8 {
-            panic!("Settings vector must have length 8");
-        }
-        if let Some(empire) = self.empires.get_mut(&empire_id) {
-            empire.costs = CostTable::from_slice(settings, MISSING_COST);
-        }
+    pub fn set_empire_settings(&mut self, empire_id: u32, settings: &[u32]) -> Result<(), EngineError> {
+        let costs = parse_settings(settings)?;
+        let empire = self
+            .empires
+            .get_mut(&empire_id)
+            .ok_or(EngineError::UnknownEmpire(empire_id))?;
+        empire.costs = costs;
+        Ok(())
     }
 
     /// Removes an empire and releases all its tiles.
@@ -138,10 +135,10 @@ impl World {
         }
     }
 
-    /// Dijkstra from the capital, claiming up to `n` liveable tiles in order of path cost.
-    fn calc_territory(&mut self, start_index: usize, empire_id: u32, n: u32) {
-        let costs = self.empires.get(&empire_id).expect("Empire ID is wrong").costs;
-
+    /// Dijkstra from the capital, claiming up to `n` liveable neutral tiles in order of path cost.
+    /// Tiles owned by other empires are neither claimed nor crossed: borders block expansion.
+    /// Water is crossed but never claimed.
+    fn claim_territory(&mut self, start_index: usize, empire_id: u32, costs: &CostTable, n: u32) {
         let mut pq = BinaryHeap::<State>::new();
         let mut dist_local = vec![u32::MAX; self.map.len()];
 
@@ -154,7 +151,7 @@ impl World {
             if claimed_count >= n {
                 break;
             }
-            if cost > dist_local[index] || cost > self.dist_vector[index] {
+            if cost > dist_local[index] {
                 continue;
             }
 
@@ -166,14 +163,13 @@ impl World {
 
             let from = self.map.terrain(index);
             for neighbor in self.map.neighbors(index) {
-                let Some(step) = step_cost(from, self.map.terrain(neighbor), &costs) else {
+                if self.owners[neighbor] != 0 {
+                    continue;
+                }
+                let Some(step) = step_cost(from, self.map.terrain(neighbor), costs) else {
                     continue;
                 };
                 let new_cost = cost.saturating_add(step);
-
-                if new_cost >= self.dist_vector[neighbor] {
-                    continue;
-                }
                 if new_cost < dist_local[neighbor] {
                     dist_local[neighbor] = new_cost;
                     pq.push(State { cost: new_cost, index: neighbor });
@@ -272,11 +268,26 @@ impl World {
     }
 }
 
+/// Validates a cost settings list from the frontend: exactly one cost per terrain type.
+fn parse_settings(settings: &[u32]) -> Result<CostTable, EngineError> {
+    if settings.len() != crate::Terrain::COUNT {
+        return Err(EngineError::InvalidSettings {
+            expected: crate::Terrain::COUNT,
+            found: settings.len(),
+        });
+    }
+    Ok(CostTable::from_slice(settings, 0))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const COSTS: [u32; 8] = [999, 25, 10, 15, 80, 60, 20, 100];
+
+    fn world(map: &str) -> World {
+        World::new(map, None).unwrap()
+    }
 
     fn owned_by(world: &World, id: u32) -> usize {
         world.owners().iter().filter(|&&o| o == id).count()
@@ -284,36 +295,117 @@ mod tests {
 
     #[test]
     fn add_empire_claims_requested_size() {
-        let mut world = World::new("PPPPP\nPPPPP\nPPPPP", None);
-        assert!(world.add_empire(2, 1, 1, 0xFF0000FF, 5, &COSTS));
-        assert_eq!(owned_by(&world, 1), 5);
-        assert_eq!(world.owners()[7], 1); // capital
+        let mut w = world("PPPPP\nPPPPP\nPPPPP");
+        w.add_empire(2, 1, 1, 0xFF0000FF, 5, &COSTS).unwrap();
+        assert_eq!(owned_by(&w, 1), 5);
+        assert_eq!(w.owners()[7], 1); // capital
     }
 
     #[test]
-    fn add_empire_rejects_water_capital() {
-        let mut world = World::new("WP", None);
-        assert!(!world.add_empire(0, 0, 1, 0, 3, &COSTS));
-        assert!(world.empire(1).is_none());
+    fn rejected_water_capital_leaves_no_trace() {
+        // Regression: the tile used to be marked as owned before the terrain check.
+        let mut w = world("WP");
+        assert_eq!(
+            w.add_empire(0, 0, 1, 0, 3, &COSTS),
+            Err(EngineError::NotLiveable { x: 0, y: 0 })
+        );
+        assert!(w.empire(1).is_none());
+        assert_eq!(w.owners(), &[0, 0]);
+    }
+
+    #[test]
+    fn add_empire_rejects_out_of_bounds() {
+        // Regression: an out-of-range position used to panic.
+        let mut w = world("PP\nPP");
+        assert_eq!(
+            w.add_empire(5, 0, 1, 0, 3, &COSTS),
+            Err(EngineError::OutOfBounds { x: 5, y: 0 })
+        );
+        assert_eq!(
+            w.add_empire(0, 2, 1, 0, 3, &COSTS),
+            Err(EngineError::OutOfBounds { x: 0, y: 2 })
+        );
+    }
+
+    #[test]
+    fn add_empire_rejects_bad_settings() {
+        // Regression: a wrong-length settings list used to panic.
+        let mut w = world("PP");
+        assert_eq!(
+            w.add_empire(0, 0, 1, 0, 1, &[1, 2, 3]),
+            Err(EngineError::InvalidSettings { expected: 8, found: 3 })
+        );
+        assert_eq!(owned_by(&w, 1), 0);
+    }
+
+    #[test]
+    fn placing_an_empire_never_takes_other_empires_tiles() {
+        // Regression: a newly placed empire used to take every tile it was closer to.
+        // Empire 1 at x=0 claims x=0..=3. Empire 2 placed at x=5 must stop at the border.
+        let mut w = world("PPPPPPPP");
+        w.add_empire(0, 0, 1, 0, 4, &COSTS).unwrap();
+        w.add_empire(5, 0, 2, 0, 10, &COSTS).unwrap();
+        assert_eq!(w.owners(), &[1, 1, 1, 1, 2, 2, 2, 2]);
+    }
+
+    #[test]
+    fn borders_block_expansion_through_other_empires() {
+        // Empire 1 owns the middle column; empire 2 on the left can't reach the right side.
+        let mut w = world("PPP");
+        w.add_empire(1, 0, 1, 0, 1, &COSTS).unwrap();
+        w.add_empire(0, 0, 2, 0, 3, &COSTS).unwrap();
+        assert_eq!(w.owners(), &[2, 1, 0]);
+    }
+
+    #[test]
+    fn capital_on_another_empires_tile_is_rejected() {
+        let mut w = world("PPP");
+        w.add_empire(0, 0, 1, 0, 3, &COSTS).unwrap();
+        assert_eq!(
+            w.add_empire(2, 0, 2, 0, 3, &COSTS),
+            Err(EngineError::TileOwned { x: 2, y: 0, owner: 1 })
+        );
+        assert_eq!(w.owners(), &[1, 1, 1]);
+    }
+
+    #[test]
+    fn water_is_crossed_but_not_claimed() {
+        // P W P : the empire crosses the water to claim the far plain.
+        let mut w = world("PWP");
+        w.add_empire(0, 0, 1, 0, 2, &COSTS).unwrap();
+        assert_eq!(w.owners(), &[1, 0, 1]);
+    }
+
+    #[test]
+    fn set_empire_settings_validates() {
+        let mut w = world("PP");
+        w.add_empire(0, 0, 1, 0, 1, &COSTS).unwrap();
+        assert!(w.set_empire_settings(1, &[1; 8]).is_ok());
+        assert_eq!(w.empire(1).unwrap().costs.as_array(), &[1; 8]);
+        assert_eq!(
+            w.set_empire_settings(1, &[1; 7]),
+            Err(EngineError::InvalidSettings { expected: 8, found: 7 })
+        );
+        assert_eq!(w.set_empire_settings(9, &[1; 8]), Err(EngineError::UnknownEmpire(9)));
     }
 
     #[test]
     fn delete_empire_releases_tiles() {
-        let mut world = World::new("PPPP", None);
-        world.add_empire(0, 0, 1, 0, 4, &COSTS);
-        world.delete_empire(1);
-        assert_eq!(owned_by(&world, 1), 0);
-        assert!(world.empire(1).is_none());
+        let mut w = world("PPPP");
+        w.add_empire(0, 0, 1, 0, 4, &COSTS).unwrap();
+        w.delete_empire(1);
+        assert_eq!(owned_by(&w, 1), 0);
+        assert!(w.empire(1).is_none());
     }
 
     #[test]
     fn auto_grow_respects_size_per_empire() {
-        let mut world = World::new("PPPPPPPPPP", None);
-        world.add_empire(0, 0, 1, 0, 1, &COSTS);
-        world.add_empire(9, 0, 2, 0, 1, &COSTS);
-        world.auto_grow(2, false);
-        assert_eq!(owned_by(&world, 1), 3);
-        assert_eq!(owned_by(&world, 2), 3);
+        let mut w = world("PPPPPPPPPP");
+        w.add_empire(0, 0, 1, 0, 1, &COSTS).unwrap();
+        w.add_empire(9, 0, 2, 0, 1, &COSTS).unwrap();
+        w.auto_grow(2, false);
+        assert_eq!(owned_by(&w, 1), 3);
+        assert_eq!(owned_by(&w, 2), 3);
     }
 
     #[test]
@@ -321,31 +413,31 @@ mod tests {
         // Empire 2 at x=0, empire 1 at x=2: both reach the middle plain at cost 15.
         // Insert in both orders to show the result doesn't depend on placement order.
         for order in [[2u32, 1], [1, 2]] {
-            let mut world = World::new("PPP", None);
+            let mut w = world("PPP");
             for id in order {
                 let x = if id == 2 { 0 } else { 2 };
-                world.add_empire(x, 0, id, 0, 1, &COSTS);
+                w.add_empire(x, 0, id, 0, 1, &COSTS).unwrap();
             }
-            world.auto_grow(1, false);
-            assert_eq!(world.owners(), &[2, 1, 1], "placement order {order:?}");
+            w.auto_grow(1, false);
+            assert_eq!(w.owners(), &[2, 1, 1], "placement order {order:?}");
         }
     }
 
     #[test]
     fn unknown_tiles_are_never_crossed() {
         // P ? P P : growth from x=0 can't cross the unknown tile.
-        let mut world = World::new("P?PP", None);
-        world.add_empire(0, 0, 1, 0, 1, &COSTS);
-        world.auto_grow(5, false);
-        assert_eq!(world.owners(), &[1, 0, 0, 0]);
+        let mut w = world("P?PP");
+        w.add_empire(0, 0, 1, 0, 1, &COSTS).unwrap();
+        w.auto_grow(5, false);
+        assert_eq!(w.owners(), &[1, 0, 0, 0]);
     }
 
     #[test]
     fn auto_grow_prefers_resources_when_enabled() {
         // From the capital at x=1, both neighbours cost the same; the gold tile wins the single slot.
-        let mut world = World::new("PPP", Some("..g"));
-        world.add_empire(1, 0, 1, 0, 1, &COSTS);
-        world.auto_grow(1, true);
-        assert_eq!(world.owners(), &[0, 1, 1]);
+        let mut w = World::new("PPP", Some("..g")).unwrap();
+        w.add_empire(1, 0, 1, 0, 1, &COSTS).unwrap();
+        w.auto_grow(1, true);
+        assert_eq!(w.owners(), &[0, 1, 1]);
     }
 }

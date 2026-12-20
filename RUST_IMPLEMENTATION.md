@@ -89,19 +89,24 @@ rust_simulator/                 Cargo workspace
 - Hand-made maps of a few tiles check distances and growth.
 - A test shows that two empires at equal cost resolve to a fixed winner.
 
-## Step 3: fix existing bugs (each with a regression test)
+## Step 3: fix existing bugs (each with a regression test) ✅ done
 
 | Bug | Fix |
 |---|---|
-| `import_resource_data` appends instead of replacing | Replace in place, validate dimensions |
-| `string_to_vec` returns a vector of the wrong size on mismatch | Return an error; callers fall back to empty resources of the correct size |
-| `add_empire` claims a tile before checking it is land; unchecked bounds | Validate bounds and terrain first, return an error |
-| `calc_territory` takes tiles from other empires | Claims only neutral tiles |
-| Unknown-tile cost differs (999 / 9999 / 99999) | Impassable everywhere through `step_cost` |
-| `World::new` accepts ragged map files | Return `EngineError::InvalidMap` |
+| `import_resource_data` appends instead of replacing | Replaces in place; errors on a size mismatch and leaves resources unchanged |
+| `string_to_vec` returns a vector of the wrong size on mismatch | Replaced by a strict grid parser: a resource map of the wrong size is a `DimensionMismatch` error |
+| `add_empire` claims a tile before checking it is land; unchecked bounds | Validates settings, bounds, terrain and ownership first; nothing changes on error |
+| `calc_territory` takes tiles from other empires | Now `claim_territory`: claims only neutral tiles; other empires' tiles are neither claimed nor crossed. A capital on another empire's tile is rejected (`TileOwned`) |
+| Unknown-tile cost differs (999 / 9999 / 99999) | Impassable everywhere through `step_cost` (done in step 2) |
+| `World::new` accepts ragged or empty map files | `EngineError::InvalidMap` with the offending row |
 | `panic!`/`expect`/`unwrap` on input | `Result` with `EngineError` |
 
-The JS API stays compatible: functions that returned `bool` keep doing so; functions that panicked now log and do nothing.
+**JS behaviour.** The TypeScript signatures are unchanged:
+- `World.new`, `import_resource_data` and `set_empire_settings` **throw** an `Error` with a readable message. The frontend already calls the first two inside `try/catch`.
+- `add_empire` returns `false` on any invalid input.
+- `djisktra_dist_point` clears the preview if the start is outside the map.
+
+> Verified: 37 native tests pass. All 8 bundled maps parse under the strict rules. Old vs new comparison: 7 maps pixel-identical; on `south_america` the old engine let a capital be placed inside another empire's territory and take 1,013 of its tiles, which the new engine correctly rejects. Frontend builds; no warnings.
 
 ## Step 4: `GameState` and serialization
 
